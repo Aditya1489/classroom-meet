@@ -26,6 +26,7 @@ import { AuthRoleModal } from "../auth/AuthRoleModal";
 import { SignOutConfirmModal } from "../auth/SignOutConfirmModal";
 import { dbClient, API_BASE } from "../../lib/dbClient";
 import { getRoomRole } from "../../services/roomService";
+import { isParkedWithoutRequest, needsFreshRoomCheck, shouldKeepCheckingRoom } from "./lobbyGate";
 import { isMobileDevice, enterMobileFullscreenAndLandscape } from "../../lib/mobileFullscreen";
 
 interface LobbyViewProps {
@@ -146,10 +147,13 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
     });
   }, [meetingCode, isDemoRoom, profile?.id]);
 
-  // Periodic background check while room is not active yet (auto-knocks once tutor launches)
+  // Periodic background check while room is not active yet (auto-knocks once tutor launches).
+  // It also keeps running while a student is parked on "Waiting for host" with no request sent, even if
+  // the class is already live: otherwise that student would wait forever (see lobbyGate.ts).
+  const parkedWithoutRequest = isParkedWithoutRequest({ isAskingToJoin, knockStatus, activeKnockId });
+  const roomIsLive = Boolean(roomRecord && roomRecord.is_active);
   useEffect(() => {
-    if (!meetingCode || isDemoRoom) return;
-    if (roomRecord && roomRecord.is_active) return;
+    if (!shouldKeepCheckingRoom({ hasMeetingCode: Boolean(meetingCode), isDemoRoom, roomActive: roomIsLive, parkedWithoutRequest })) return;
 
     const interval = setInterval(async () => {
       try {
@@ -157,7 +161,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
         if (r && r.is_active) {
           setRoomRecord(r);
           setRoomExists(true);
-          toast.success("Class has started! Joining lobby...");
+          if (!roomIsLive) toast.success("Class has started! Joining lobby...");
 
           // If student was waiting for tutor, automatically submit admission knock!
           if (knockStatus === "waiting_for_host" || isAskingToJoin) {
@@ -173,11 +177,15 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                 setKnockStatus("admitted");
                 toast.success("Host admitted you! Entering classroom now...");
                 setTimeout(() => {
-                  handleJoinDirect(selectedRole, false);
+                  handleJoinDirect(selectedRole, false, true);
                 }, 400);
               } else if (knockRes.knock?.id) {
                 setActiveKnockId(knockRes.knock.id);
                 setKnockStatus("pending");
+              } else if (knockRes.status === "denied") {
+                // e.g. the host declined a moment ago: show why instead of waiting silently
+                setAdmissionError(knockRes.error || "The meeting host declined your request to join this class session.");
+                setKnockStatus("denied");
               }
             });
           }
@@ -188,7 +196,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
     }, 2000);
 
     return () => clearInterval(interval);
-  }, [meetingCode, isDemoRoom, roomRecord?.is_active, knockStatus, isAskingToJoin, selectedRole, displayName, profile]);
+  }, [meetingCode, isDemoRoom, roomIsLive, parkedWithoutRequest, knockStatus, isAskingToJoin, selectedRole, displayName, profile]);
 
   // Students join muted by default to honor speaking permission policy
   const [isMicMuted, setIsMicMuted] = useState(() => {
@@ -251,8 +259,19 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
     }
 
     try {
+      // The room details may not have loaded yet, or the class may have started a moment ago: ask the
+      // server before telling the student that the class has not started.
+      let room = roomRecord;
+      if (needsFreshRoomCheck(room)) {
+        const fresh = await dbClient.getRoom(meetingCode);
+        if (fresh) {
+          room = fresh;
+          setRoomRecord(fresh);
+        }
+      }
+
       // If room is not active yet (tutor hasn't started class), keep student waiting gracefully in lobby
-      if (!roomRecord || !roomRecord.is_active) {
+      if (!room || !room.is_active) {
         setKnockStatus("waiting_for_host");
         setIsAskingToJoin(true);
         toast.info("Class hasn't started yet. Waiting for tutor to start...");
@@ -268,7 +287,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
 
       if (res.status === "host" || res.status === "admitted") {
         toast.success("Admission confirmed! Joining classroom...");
-        handleJoinDirect(selectedRole, false);
+        handleJoinDirect(selectedRole, false, true);
         return;
       }
 
@@ -332,7 +351,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
           setKnockStatus("admitted");
           toast.success("Host admitted you! Entering classroom now...");
           setTimeout(() => {
-            handleJoinDirect(selectedRole, false);
+            handleJoinDirect(selectedRole, false, true);
           }, 400);
         } else if (res.status === "denied") {
           clearInterval(pollInterval);
@@ -429,9 +448,12 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
     setIsCamOff(!isCamOff);
   };
 
-  const handleJoinDirect = (role: "tutor" | "student", present = false) => {
+  // `roomKnownLive`: the server has just confirmed the class is live (it admitted this person), so a room
+  // record that has not refreshed yet must not send them back to "Waiting for host". The server still
+  // refuses the class token for anyone who is not admitted or when the class has not started.
+  const handleJoinDirect = (role: "tutor" | "student", present = false, roomKnownLive = false) => {
     // SECURITY GUARD: Non-hosts CANNOT join if room is not active yet!
-    if (!isRoomHost && (!roomRecord || !roomRecord.is_active)) {
+    if (!roomKnownLive && !isRoomHost && (!roomRecord || !roomRecord.is_active)) {
       setKnockStatus("waiting_for_host");
       setIsAskingToJoin(true);
       toast.info("Class hasn't started yet. Waiting for tutor to start...");
