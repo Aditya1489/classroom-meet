@@ -61,6 +61,7 @@ import {
   BookOpen,
   Youtube,
   Volume2,
+  VolumeX,
   ExternalLink,
   Info,
   Check,
@@ -113,9 +114,17 @@ interface MeetingRoomProps {
 const RemoteAudioElement: React.FC<{
   participant: RemoteParticipant;
   playScreenAudio?: boolean;
-}> = ({ participant, playScreenAudio = true }) => {
+  /** The browser refused to start sound without a tap (autoplay rules, common on phones). */
+  onBlocked?: () => void;
+}> = ({ participant, playScreenAudio = true, onBlocked }) => {
   const audioRef = useRef<HTMLAudioElement>(null);
   const screenAudioRef = useRef<HTMLAudioElement>(null);
+  const onBlockedRef = useRef(onBlocked);
+  onBlockedRef.current = onBlocked;
+  const reportPlayError = (label: string, e: any) => {
+    console.warn(`[MathsyMeet ${label}] play() error for ${participant.id}:`, e);
+    if (e?.name === "NotAllowedError") onBlockedRef.current?.();
+  };
 
   // Play participant microphone audio (Always active so tutor voice is never missed)
   useEffect(() => {
@@ -124,7 +133,7 @@ const RemoteAudioElement: React.FC<{
     if (participant.audioTrack && !participant.isAudioMuted) {
       const stream = new MediaStream([participant.audioTrack]);
       el.srcObject = stream;
-      el.play().catch((e) => console.warn(`[MathsyMeet AudioSink] play() error for ${participant.id}:`, e));
+      el.play().catch((e) => reportPlayError("AudioSink", e));
     } else {
       el.srcObject = null;
     }
@@ -137,7 +146,7 @@ const RemoteAudioElement: React.FC<{
     if (participant.screenAudioTrack && playScreenAudio) {
       const stream = new MediaStream([participant.screenAudioTrack]);
       el.srcObject = stream;
-      el.play().catch((e) => console.warn(`[MathsyMeet ScreenAudioSink] play() error for ${participant.id}:`, e));
+      el.play().catch((e) => reportPlayError("ScreenAudioSink", e));
     } else {
       el.srcObject = null;
     }
@@ -391,6 +400,36 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
   const [isPipMinimized, setIsPipMinimized] = useState(false);
   // Auto-reconnect and this device's connection quality.
   const [isReconnecting, setIsReconnecting] = useState(false);
+  // The browser blocked class sound until the user taps (autoplay rules); shows "Tap to turn on sound".
+  const [soundBlocked, setSoundBlocked] = useState(false);
+  // This class was opened again in another tab with the same identity, so this tab was paused.
+  const [sessionReplaced, setSessionReplaced] = useState(false);
+  const sessionReplacedRef = useRef(false);
+  const handleSoundBlocked = useCallback(() => setSoundBlocked(true), []);
+  // Must run inside a tap, click or key press: that is what browsers require before they start sound.
+  const unlockSound = useCallback(() => {
+    const root: ParentNode = playerRef.current || document;
+    const waiting = Array.from(root.querySelectorAll<HTMLMediaElement>("audio, video")).filter(
+      (el) => el.srcObject && el.paused
+    );
+    Promise.all(
+      waiting.map((el) =>
+        el.play().then(
+          () => true,
+          (e: any) => e?.name !== "NotAllowedError"
+        )
+      )
+    ).then((started) => setSoundBlocked(started.some((ok) => !ok)));
+  }, []);
+  useEffect(() => {
+    if (!soundBlocked) return;
+    // Any tap or key press anywhere in the class turns the sound on, not only the banner itself.
+    const events = ["click", "touchend", "keydown"] as const;
+    for (const name of events) window.addEventListener(name, unlockSound, true);
+    return () => {
+      for (const name of events) window.removeEventListener(name, unlockSound, true);
+    };
+  }, [soundBlocked, unlockSound]);
   const [reconnectStartedAt, setReconnectStartedAt] = useState<number | null>(null);
   const [reconnectCount, setReconnectCount] = useState(0);
   const [myNetQuality, setMyNetQuality] = useState<NetQuality>("good");
@@ -938,7 +977,24 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
       }
     };
 
+    engine.onSessionReplaced = () => {
+      sessionReplacedRef.current = true;
+      setSessionReplaced(true);
+      reconnectingRef.current = false;
+      setIsReconnecting(false);
+      setReconnectStartedAt(null);
+      // Camera and mic must not stay on in a tab that is no longer in the class.
+      try {
+        engine.disconnect();
+      } catch {}
+      setLocalVideoTrack(null);
+      setLocalAudioTrack(null);
+      setIsCamEnabled(false);
+      setIsMicEnabled(false);
+    };
+
     engine.onConnectionStateChange = (state, errMsg?: string) => {
+      if (sessionReplacedRef.current) return;
       setConnectionState(state);
       if (state === "disconnected") {
         // A drop mid-class: the engine keeps retrying; show the banner instead of a frozen screen.
@@ -1014,6 +1070,17 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
       }
       if (roomData?.activePoll) {
         setActivePoll(roomData.activePoll);
+      }
+      // Newer media servers remember who may speak, so a refresh or a network drop does not lose it.
+      if (
+        !isOwner &&
+        serverRole !== "tutor" &&
+        roomData?.features?.savedSpeakingPermission &&
+        typeof roomData.canSpeak === "boolean"
+      ) {
+        const canSpeak: boolean = roomData.canSpeak;
+        setHasSpeakingPermission(canSpeak);
+        setUnmuteRequestStatus((prev) => (canSpeak ? "approved" : prev === "approved" ? "none" : prev));
       }
       if (serverRole === "tutor" || isPenDevice) {
         setUnmuteRequestStatus("approved");
@@ -1136,16 +1203,10 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
       );
       setRemoteParticipants((prev) =>
         prev.filter((p) => {
-          const match =
-            p.id === peerId ||
-            p.id === userId ||
-            (p as any).userId === peerId ||
-            (p as any).userId === userId ||
-            (p as any).peerId === peerId ||
-            (p as any).peerId === userId ||
-            (peerId && (p.id.includes(peerId) || peerId.includes(p.id))) ||
-            (userId && ((p as any).userId?.includes(userId) || userId.includes((p as any).userId || ""))) ||
-            (name && p.name && p.name.trim().toLowerCase() === name.trim().toLowerCase());
+          // The engine has already sent the corrected list; only the exact connection is dropped here.
+          // (Matching by display name or by part of an id removed other people, e.g. two students
+          // with the same name.)
+          const match = Boolean(peerId) && (p.id === peerId || (p as any).peerId === peerId);
           return !match;
         })
       );
@@ -1555,6 +1616,8 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
           userName: myName,
           role: isHost ? "host" : "student",
           token: sfuToken,
+          // Long classes outlast the media token; the engine asks for a new one when it reconnects.
+          tokenProvider: resolveSfuToken,
         });
       })
       .then(async () => {
@@ -2593,7 +2656,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
       className="flex flex-col h-[100dvh] w-full min-h-0 bg-[#0e0d0b] text-[#f3eee6] overflow-hidden select-none font-sans relative"
     >
       {/* Auto-reconnect banner */}
-      {isReconnecting && (
+      {isReconnecting && !sessionReplaced && (
         <div role="status" aria-live="polite" className="fixed left-1/2 top-3 z-[6000] flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-500/40 bg-[#16130f]/95 px-4 py-2 text-xs font-semibold text-amber-200 shadow-2xl backdrop-blur">
           <span className="h-3 w-3 animate-spin rounded-full border-2 border-amber-400 border-t-transparent" />
           <span>Reconnecting… your class will continue automatically</span>
@@ -2602,6 +2665,57 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
               Reload
             </button>
           )}
+        </div>
+      )}
+
+      {/* Sound blocked by the browser until the user taps (autoplay rules, mostly on phones) */}
+      {soundBlocked && !sessionReplaced && (
+        <div role="alert" className="fixed left-1/2 top-16 z-[6000] -translate-x-1/2">
+          <button
+            type="button"
+            onClick={unlockSound}
+            className="flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-full border border-amber-400/60 bg-amber-500 px-5 text-sm font-bold text-black shadow-2xl transition-colors hover:bg-amber-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-200"
+          >
+            <VolumeX className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Tap to turn on sound</span>
+          </button>
+        </div>
+      )}
+
+      {/* This class was opened again in another tab with the same identity */}
+      {sessionReplaced && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="session-replaced-title"
+          aria-describedby="session-replaced-text"
+          className="fixed inset-0 z-[7000] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-[#f3eee6]/10 bg-[#16130f] p-6 text-center shadow-2xl">
+            <h2 id="session-replaced-title" className="text-lg font-bold text-[#f3eee6]">
+              This class is open in another tab
+            </h2>
+            <p id="session-replaced-text" className="mt-2 text-sm leading-relaxed text-[#f3eee6]/70">
+              You opened this class again somewhere else, so it was paused here. Your camera and microphone are off in
+              this tab.
+            </p>
+            <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="min-h-[44px] flex-1 rounded-xl bg-amber-500 px-4 text-sm font-bold text-black transition-colors hover:bg-amber-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-200"
+              >
+                Use this tab
+              </button>
+              <button
+                type="button"
+                onClick={() => onLeaveMeeting()}
+                className="min-h-[44px] flex-1 rounded-xl border border-[#f3eee6]/15 px-4 text-sm font-semibold text-[#f3eee6] transition-colors hover:bg-[#f3eee6]/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f3eee6]/60"
+              >
+                Leave
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -2629,6 +2743,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
             key={p.id}
             participant={p}
             playScreenAudio={layoutMode !== "screenshare"}
+            onBlocked={handleSoundBlocked}
           />
         ))}
       </div>

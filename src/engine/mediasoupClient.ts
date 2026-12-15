@@ -1,5 +1,15 @@
 import { Device } from "mediasoup-client";
 import { io, Socket } from "socket.io-client";
+import {
+  stripPeerSuffix,
+  isSamePerson,
+  trackSlotFor,
+  diffRoster,
+  controlDedupeKey,
+  tokenExpiresWithin,
+  isAuthRejection,
+  type RoomStateSnapshot,
+} from "./roomSync";
 
 export interface RemoteParticipant {
   id: string;
@@ -151,11 +161,6 @@ function isParticipantToken(token: string | undefined): boolean {
   }
 }
 
-/** "<userId>-ab12c" -> "<userId>": peer ids carry a per-connection suffix, heartbeats use the bare id. */
-function stripPeerSuffix(v: string | undefined | null): string {
-  return String(v || "").replace(/-[a-z0-9]{5}$/i, "");
-}
-
 function sanitizeTransportData(data: any, signalingUrl: string) {
   if (!data) return data;
 
@@ -275,8 +280,99 @@ export class MathsyMediasoupEngine {
   private lastInbound = { lost: 0, received: 0 };
   private onBrowserOnline = () => {
     // Back on the network: retry straight away instead of waiting for the next backoff step.
+    if (this.replacedByNewerSession) return;
     if (this.socket && !this.socket.connected) this.socket.connect();
   };
+
+  /**
+   * True once the media server said it sends the room list itself (roomJoined.features.roster). The
+   * client then follows that list ("roomState") instead of guessing who is present from heartbeats.
+   */
+  public serverRoster = false;
+  /** Producers being received right now, so the same stream is never requested twice. */
+  private consumingProducers = new Set<string>();
+  private finalizePeerLeftFn: ((data: any, opts?: { exact?: boolean }) => void) | null = null;
+  private closeConsumerForProducerFn: ((producerId: string, peerId?: string) => void) | null = null;
+
+  /** Gets a new media-server token (classes can outlast the 4-hour token). Set by connect(). */
+  private tokenProvider: (() => Promise<string>) | null = null;
+  private authRejected = false;
+  private authRetryCount = 0;
+  private authRetryTimer: any = null;
+  /** The server closed this connection because the same identity joined again (e.g. a duplicated tab). */
+  private replacedByNewerSession = false;
+  public onSessionReplaced?: () => void;
+
+  /** The token to present on this connection attempt; refreshed first if it is expired or was refused. */
+  private async freshHandshakeToken(): Promise<string> {
+    const stale = this.authRejected || tokenExpiresWithin(this.activeToken, Date.now(), 10 * 60 * 1000);
+    if (stale && this.tokenProvider) {
+      try {
+        const next = String((await this.tokenProvider()) || "").trim();
+        if (next && (isParticipantToken(next) || isSupabaseES256Token(next))) {
+          if (next !== this.activeToken) console.log("[MathsyMeet Engine] Class token renewed for this connection");
+          this.activeToken = next;
+          this.authRejected = false;
+        }
+      } catch (err: any) {
+        console.warn("[MathsyMeet Engine] Could not refresh the class token:", err?.message);
+      }
+    }
+    return this.activeToken;
+  }
+
+  /** Asks the server for the current room list and applies it. */
+  private requestRoomState() {
+    const sock = this.socket;
+    if (!sock?.connected) return;
+    sock.emit("getRoomState", (snapshot: RoomStateSnapshot) => {
+      if (this.socket === sock && snapshot) this.applyRoomState(snapshot);
+    });
+  }
+
+  /** Makes this client's people and streams match the server's room list exactly. */
+  private applyRoomState(snapshot: RoomStateSnapshot) {
+    const diff = diffRoster({
+      myPeerId: this.currentUserId,
+      participantIds: Array.from(this.participants.keys()),
+      consumedProducerIds: Array.from(this.consumers.values())
+        .filter((c: any) => !c.closed)
+        .map((c: any) => c.producerId),
+      snapshot,
+    });
+    let changed = false;
+    const now = Date.now();
+    for (const p of diff.upsertPeers) {
+      this.peerLastSeen.set(p.id, now);
+      const known = this.participants.get(p.id);
+      if (!known) {
+        this.participants.set(p.id, {
+          id: p.id,
+          userId: p.id,
+          name: p.name || "Participant",
+          role: (p.role as any) || "student",
+          isSpeaking: false,
+          isHandRaised: false,
+          isAudioMuted: true,
+          isVideoMuted: true,
+        });
+        changed = true;
+      } else {
+        if (p.name && known.name !== p.name) {
+          known.name = p.name;
+          changed = true;
+        }
+        if (p.role && (known.role as any) !== p.role && !(known.role === "host" && p.role === "tutor")) {
+          known.role = p.role as any;
+          changed = true;
+        }
+      }
+    }
+    for (const id of diff.removePeerIds) this.finalizePeerLeftFn?.({ id }, { exact: true });
+    for (const producerId of diff.closeProducerIds) this.closeConsumerForProducerFn?.(producerId);
+    for (const prod of diff.consume) void this.consumeTrack(prod.producerId, prod.peerId, prod.kind, prod.source);
+    if (changed) this.notifyParticipants();
+  }
   public onUnmuteRequest?: (request: MicRequestEvent) => void;
   public onControlMessage?: (msg: ControlMessageEvent) => void;
   public onChatLockChange?: (locked: boolean) => void;
@@ -387,12 +483,15 @@ export class MathsyMediasoupEngine {
     userName,
     token = "",
     role = "host",
+    tokenProvider,
   }: {
     roomId: string;
     userId: string;
     userName: string;
     token?: string;
     role?: "host" | "tutor" | "student" | "guest";
+    /** Returns a fresh media-server token; called when the current one is expired or refused on reconnect. */
+    tokenProvider?: () => Promise<string>;
   }): Promise<void> {
     if (!this.signalingUrl) {
       const errMsg = "Server not configured: VITE_MEDIASOUP_SERVER_URL is missing.";
@@ -402,6 +501,11 @@ export class MathsyMediasoupEngine {
     }
 
     const generation = ++this.connectGeneration;
+    this.tokenProvider = tokenProvider || null;
+    this.authRejected = false;
+    this.authRetryCount = 0;
+    this.replacedByNewerSession = false;
+    this.serverRoster = false;
     this.onConnectionStateChange?.("connecting");
     this.roomId = (roomId || "").toLowerCase().trim();
     this.isHostUser = role === "host" || role === "tutor";
@@ -475,6 +579,9 @@ export class MathsyMediasoupEngine {
           // Start peer liveness watchdog (every 4 seconds)
           if (this.livenessWatchdogInterval) clearInterval(this.livenessWatchdogInterval);
           this.livenessWatchdogInterval = setInterval(() => {
+            // With a server-sent room list, the server decides who is present. (Heartbeats pause when a
+            // phone locks or a tab sleeps, which used to remove people who were still in the class.)
+            if (this.serverRoster) return;
             const now = Date.now();
             const TIMEOUT_MS = 14000;
             for (const [, part] of Array.from(this.participants.entries())) {
@@ -542,8 +649,15 @@ export class MathsyMediasoupEngine {
       }
 
       // Establish WebSocket to Mediasoup signaling server with robust auto-reconnection
+      // socket.io asks for the auth data again on every reconnect, so a token that expired during a long
+      // class is replaced instead of being refused forever.
+      const handshakeAuth = (cb: (data: object) => void) => {
+        this.freshHandshakeToken()
+          .then((t) => cb(t ? { token: t } : authPayload))
+          .catch(() => cb(authPayload));
+      };
       this.socket = io(this.signalingUrl, {
-        auth: authPayload,
+        auth: handshakeAuth,
         query: queryPayload,
         transports: ["websocket", "polling"],
         reconnection: true,
@@ -588,6 +702,8 @@ export class MathsyMediasoupEngine {
         console.log("[MathsyMeet Engine] Socket connected to Mediasoup server:", this.signalingUrl);
         const isReconnect = this.hasConnectedOnce;
         this.hasConnectedOnce = true;
+        this.authRetryCount = 0;
+        this.authRejected = false;
         this.onConnectionStateChange?.("connected");
         finishConnect();
         if (isReconnect) {
@@ -596,7 +712,29 @@ export class MathsyMediasoupEngine {
           this.onReconnected?.();
         }
       });
-      this.socket.io.on("reconnect_attempt", (attempt: number) => this.onReconnecting?.(attempt));
+      this.socket.io.on("reconnect_attempt", (attempt: number) => {
+        // Keep the copy of the token sent in the connection address in step with the latest one.
+        try {
+          const q = this.socket?.io?.opts?.query as any;
+          if (q && this.activeToken) q.token = this.activeToken;
+        } catch {}
+        this.onReconnecting?.(attempt);
+      });
+
+      // The same identity joined again elsewhere (e.g. this tab was duplicated): stop, don't fight over it.
+      const thisSocket = this.socket;
+      thisSocket.on("sessionReplaced", () => {
+        if (this.socket !== thisSocket) return; // an old socket of this same engine: nothing to tell the user
+        this.replacedByNewerSession = true;
+        this.onSessionReplaced?.();
+      });
+
+      // The server's own list of people and streams: follow it exactly.
+      thisSocket.on("roomState", (snapshot: RoomStateSnapshot) => {
+        if (this.socket !== thisSocket) return;
+        this.serverRoster = true;
+        this.applyRoomState(snapshot);
+      });
       if (typeof window !== "undefined") {
         window.removeEventListener("online", this.onBrowserOnline);
         window.addEventListener("online", this.onBrowserOnline);
@@ -604,6 +742,21 @@ export class MathsyMediasoupEngine {
 
       this.socket.on("connect_error", (err) => {
         console.error("[MathsyMeet Engine] Socket connection error:", err.message);
+        if (settled && isAuthRejection(err?.message)) {
+          // Refused because of the token (it expired during the class). socket.io does not retry a
+          // refusal by itself, so get a new token and try again a few times.
+          this.authRejected = true;
+          if (this.authRetryCount < 6 && !this.replacedByNewerSession) {
+            const delay = Math.min(30000, 2000 * 2 ** this.authRetryCount++);
+            clearTimeout(this.authRetryTimer);
+            this.authRetryTimer = setTimeout(() => {
+              if (generation === this.connectGeneration && this.socket && !this.socket.connected) this.socket.connect();
+            }, delay);
+          } else {
+            this.onConnectionStateChange?.("failed", "Your session for this class has expired. Please rejoin the class.");
+          }
+          return;
+        }
         failConnect(err);
       });
 
@@ -617,6 +770,20 @@ export class MathsyMediasoupEngine {
         this.recvTransport = null;
         this.consumers.clear();
         this.producers.clear();
+        this.consumingProducers.clear();
+        // Everything being received just ended with the transport. Clear it so tiles show the avatar
+        // rather than a frozen picture; after reconnecting, each stream that still exists is received again.
+        let hadMedia = false;
+        for (const part of this.participants.values()) {
+          if (part.videoTrack || part.audioTrack || part.screenTrack || part.screenAudioTrack) hadMedia = true;
+          part.videoTrack = undefined;
+          part.audioTrack = undefined;
+          part.screenTrack = undefined;
+          part.screenAudioTrack = undefined;
+          part.isVideoMuted = true;
+          part.isAudioMuted = true;
+        }
+        if (hadMedia) this.notifyParticipants();
       });
 
 
@@ -638,6 +805,7 @@ export class MathsyMediasoupEngine {
           console.log(`[MathsyMeet Engine] Server confirmed role: ${this.serverRole}, isOwner: ${this.isServerOwner}, isDemo: ${this.isDemo}`);
           this.onRoleAssigned?.(this.serverRole, this.isServerOwner, data);
         }
+        this.serverRoster = Boolean(data?.features?.roster);
         
         // Initialize Mediasoup device with router capabilities
         if (data?.routerRtpCapabilities && !this.device?.loaded) {
@@ -689,6 +857,10 @@ export class MathsyMediasoupEngine {
         if (Array.isArray(data?.producers) || Array.isArray(data?.activeProducers)) {
           const prods = data.producers || data.activeProducers;
           handleActiveProducers(prods);
+        }
+        if (this.serverRoster && Array.isArray(data?.peers) && Array.isArray(data?.producers)) {
+          // After a reconnect, drop anyone who left while this client was away.
+          this.applyRoomState({ peers: data.peers, producers: data.producers });
         }
 
         if (typeof data?.isChatLocked === "boolean") {
@@ -822,7 +994,7 @@ export class MathsyMediasoupEngine {
       });
 
       // Handle peer left events (peerLeft / peer-left / userLeft / participantLeft)
-      const finalizePeerLeft = (data: any) => {
+      const finalizePeerLeft = (data: any, opts?: { exact?: boolean }) => {
         if (!data) return;
         const targetId = typeof data === "string" ? data : (data?.id || data?.peerId || data?.userId || data?.baseUserId || data?.studentId);
         const targetUserId = typeof data === "object" ? (data?.userId || data?.baseUserId || data?.id) : (typeof data === "string" ? data : undefined);
@@ -832,8 +1004,9 @@ export class MathsyMediasoupEngine {
 
         const keysToDelete: string[] = [];
         for (const [key, part] of this.participants.entries()) {
-          const isMatch =
-            key === targetId ||
+          const isMatch = opts?.exact
+            ? key === targetId
+            : key === targetId ||
             key === targetUserId ||
             part.id === targetId ||
             part.id === targetUserId ||
@@ -896,6 +1069,12 @@ export class MathsyMediasoupEngine {
        */
       const handlePeerLeft = (data: any) => {
         if (!data) return;
+        if (this.serverRoster && this.socket?.connected) {
+          // The server's room list is the truth. One "left" message cannot tell an old connection from
+          // the person's new one, so ask for the list instead of guessing who to remove.
+          this.requestRoomState();
+          return;
+        }
         const ids = [typeof data === "string" ? data : data?.id, data?.peerId, data?.userId, data?.baseUserId]
           .filter((v): v is string => typeof v === "string" && v.length > 0);
         const matches = Array.from(this.participants.values()).filter((part) =>
@@ -925,6 +1104,7 @@ export class MathsyMediasoupEngine {
       };
 
       this.handlePeerLeftFn = handlePeerLeft;
+      this.finalizePeerLeftFn = finalizePeerLeft;
       this.socket.on("peerLeft", handlePeerLeft);
       this.socket.on("peer-left", handlePeerLeft);
       this.socket.on("peer:left", handlePeerLeft);
@@ -1010,55 +1190,41 @@ export class MathsyMediasoupEngine {
         }
       });
 
-      // Handle producer closure from SFU
-      this.socket.on("producerClosed", ({ producerId, peerId }: any) => {
-        const consumer = Array.from(this.consumers.values()).find((c) => c.producerId === producerId);
-        if (consumer) {
-          consumer.close();
-          this.consumers.delete(consumer.id);
-        }
-        let participant = this.participants.get(peerId);
-        if (!participant) {
-          for (const [k, p] of this.participants.entries()) {
-            if (p.id === peerId || k === peerId || (p as any).baseUserId === peerId) {
-              participant = p;
-              break;
-            }
-          }
-        }
-        if (participant) {
-          const trackId = consumer?.track?.id;
-          if (trackId && participant.screenTrack?.id === trackId) {
+      // A stream ended on the server: stop receiving it and clear it from its owner's tile. Only the
+      // exact track is cleared; a stale stream ending must never blank the person's live camera or mic.
+      const closeConsumerForProducer = (producerId: string, peerId?: string) => {
+        const consumer = Array.from(this.consumers.values()).find((c: any) => c.producerId === producerId);
+        if (!consumer) return;
+        const trackId = consumer.track?.id;
+        try { consumer.close(); } catch {}
+        this.consumers.delete(consumer.id);
+        if (!trackId) return;
+        const ownerId = peerId || consumer.appData?.peerId;
+        const owner = ownerId ? this.participants.get(ownerId) : undefined;
+        const candidates = owner ? [owner] : Array.from(this.participants.values());
+        for (const participant of candidates) {
+          if (participant.screenTrack?.id === trackId) {
             participant.screenTrack = undefined;
-            console.log(`[MathsyMeet Engine] Cleared remote SCREEN track for peer:`, peerId);
-          } else if (trackId && participant.screenAudioTrack?.id === trackId) {
+            console.log(`[MathsyMeet Engine] Cleared remote SCREEN track for peer:`, participant.id);
+          } else if (participant.screenAudioTrack?.id === trackId) {
             participant.screenAudioTrack = undefined;
-            console.log(`[MathsyMeet Engine] Cleared remote SCREEN AUDIO track for peer:`, peerId);
-          } else if (trackId && participant.videoTrack?.id === trackId) {
+            console.log(`[MathsyMeet Engine] Cleared remote SCREEN AUDIO track for peer:`, participant.id);
+          } else if (participant.videoTrack?.id === trackId) {
             participant.videoTrack = undefined;
             participant.isVideoMuted = true;
-            console.log(`[MathsyMeet Engine] Cleared remote VIDEO track for peer:`, peerId);
-          } else if (trackId && participant.audioTrack?.id === trackId) {
+            console.log(`[MathsyMeet Engine] Cleared remote VIDEO track for peer:`, participant.id);
+          } else if (participant.audioTrack?.id === trackId) {
             participant.audioTrack = undefined;
             participant.isAudioMuted = true;
-          } else if (consumer?.kind === "video") {
-            if (participant.screenTrack) {
-              participant.screenTrack = undefined;
-            } else {
-              participant.videoTrack = undefined;
-              participant.isVideoMuted = true;
-            }
-          } else if (consumer?.kind === "audio") {
-            if (participant.screenAudioTrack && (consumer?.appData?.mediaType === "screenAudio" || consumer?.appData?.source === "screenAudio")) {
-              participant.screenAudioTrack = undefined;
-            } else {
-              participant.audioTrack = undefined;
-              participant.isAudioMuted = true;
-            }
+          } else {
+            continue;
           }
           this.notifyParticipants();
+          return;
         }
-      });
+      };
+      this.closeConsumerForProducerFn = closeConsumerForProducer;
+      this.socket.on("producerClosed", ({ producerId, peerId }: any) => closeConsumerForProducer(producerId, peerId));
 
       // Handle real-time peer mute state notifications
       const handlePeerMuteState = (data: any) => {
@@ -1116,11 +1282,14 @@ export class MathsyMediasoupEngine {
       const handleChatMessage = (msg: any) => {
         // Intercept real-time control signals (mic request/response, force mute, mute state, class ended)
         if (msg?.isControl) {
-          const cId = msg.correlationId || `${msg.controlAction}-${msg.targetUserId || msg.userId || "all"}-${Math.floor(Date.now() / 1500)}`;
+          // Each control message is relayed on two channels; the key includes what the message says so
+          // only true copies are dropped (not, e.g., "camera on" followed at once by "mic on").
+          const cId = controlDedupeKey(msg, Date.now());
+          const isHeartbeat = msg.controlAction === "PEER_HEARTBEAT";
 
           // Deduplicate multi-channel signaling (chatMessage + dedicated events)
           if (this.processedControlIds.has(cId)) {
-            console.log(`[MicFlow][${cId}] Ignored duplicate control action:`, msg.controlAction);
+            if (!isHeartbeat) console.log(`[MicFlow][${cId}] Ignored duplicate control action:`, msg.controlAction);
             return;
           }
           this.processedControlIds.add(cId);
@@ -1129,13 +1298,16 @@ export class MathsyMediasoupEngine {
             if (first) this.processedControlIds.delete(first);
           }
 
-          console.log(`[MicFlow][${cId}] Control message received:`, {
-            controlAction: msg.controlAction,
-            senderId: msg.senderId || msg.userId,
-            targetUserId: msg.targetUserId,
-            roomCode: msg.roomCode,
-            currentRoom: this.roomId,
-          });
+          // Heartbeats arrive from everyone every few seconds: not worth a log line each.
+          if (!isHeartbeat) {
+            console.log(`[MicFlow][${cId}] Control message received:`, {
+              controlAction: msg.controlAction,
+              senderId: msg.senderId || msg.userId,
+              targetUserId: msg.targetUserId,
+              roomCode: msg.roomCode,
+              currentRoom: this.roomId,
+            });
+          }
 
           // Refresh sender liveness
           const sender = msg.senderId || msg.userId || msg.peerId;
@@ -1609,11 +1781,22 @@ export class MathsyMediasoupEngine {
       }
     }
 
-    // Skip if this producer is already consumed (a delayed retry may race a fresh activeProducers sync)
+    // Never receive my own streams back (this connection, or me in another tab or frame): no echo of
+    // myself and no stray tile.
+    if (peerId && isSamePerson(peerId, this.currentUserId)) return;
+    // One tile per person: streams from an older connection of someone already shown are not theirs to show.
+    if (peerId && !this.participants.has(peerId) && Array.from(this.participants.keys()).some((k) => isSamePerson(k, peerId))) {
+      return;
+    }
+
+    // Skip if this producer is already consumed or being consumed (join list, live event and room list
+    // can all mention the same stream).
+    if (this.consumingProducers.has(producerId)) return;
     if (Array.from(this.consumers.values()).some((c) => c.producerId === producerId && !c.closed)) {
       return;
     }
 
+    this.consumingProducers.add(producerId);
     try {
       const res = await this.request("consume", {
         transportId: this.recvTransport.id,
@@ -1655,7 +1838,7 @@ export class MathsyMediasoupEngine {
         kind: data.kind,
         rtpParameters: data.rtpParameters,
         streamId: syncStreamId,
-        appData: { ...data.appData, source, mediaType: source || data?.appData?.mediaType },
+        appData: { ...data.appData, peerId: peerId || data?.appData?.peerId, source, mediaType: source || data?.appData?.mediaType },
       });
 
       // Optimize receiver jitter buffer and playout delay for immediate lip-sync A/V rendering
@@ -1690,84 +1873,47 @@ export class MathsyMediasoupEngine {
         this.setPreferredLayers(consumer.id, 1, 2);
       }
 
-      let participant: RemoteParticipant | undefined = undefined;
-      if (peerId) {
-        participant = this.participants.get(peerId);
-        if (!participant) {
-          for (const [k, p] of this.participants.entries()) {
-            if (
-              p.id === peerId ||
-              k === peerId ||
-              p.userId === peerId ||
-              (p as any).peerId === peerId ||
-              (p as any).baseUserId === peerId ||
-              p.id.includes(peerId) ||
-              peerId.includes(p.id) ||
-              (p.userId && (p.userId.includes(peerId) || peerId.includes(p.userId)))
-            ) {
-              participant = p;
-              break;
-            }
-          }
-        }
-      }
-
-      // If still not matched by peerId, resolve logically:
-      // 1. If only 1 remote participant exists in the room, it MUST belong to them!
-      if (!participant && this.participants.size === 1) {
-        participant = Array.from(this.participants.values())[0];
-      }
-
-      // 2. If student is consuming, and tutor/host exists, match tutor
-      if (!participant && !this.isHostUser) {
-        participant = Array.from(this.participants.values()).find((p) => p.role === "host" || p.role === "tutor");
-      }
-
-      // 3. Match any remote participant missing this kind of track
-      if (!participant) {
-        participant = Array.from(this.participants.values()).find((p) =>
-          kind === "video" ? !p.videoTrack : (!p.audioTrack || (source === "screenAudio" && !p.screenAudioTrack))
-        );
-      }
-
-      if (!participant) {
-        const fallbackId = peerId || `peer-${Math.random().toString(36).substring(2, 7)}`;
+      // Whose track is this? Only the id the server attached to the stream decides. Guessing ("the only
+      // other person", "probably the tutor", "whoever has no video yet", ids that merely contain each
+      // other) put voices and cameras on the wrong tile, and a second camera became a "screen share".
+      let participant: RemoteParticipant | undefined = peerId ? this.participants.get(peerId) : undefined;
+      if (!participant && peerId) {
+        // The stream arrived before this person was listed; the room list fills in name and role.
         participant = {
-          id: fallbackId,
-          name: this.isHostUser ? "Student" : "Tutor",
-          role: this.isHostUser ? "student" : "host",
+          id: peerId,
+          userId: peerId,
+          name: "Participant",
+          role: "student",
           isSpeaking: false,
           isHandRaised: false,
-          isAudioMuted: kind !== "audio",
-          isVideoMuted: kind !== "video",
+          isAudioMuted: true,
+          isVideoMuted: true,
         };
-        this.participants.set(fallbackId, participant);
+        this.participants.set(peerId, participant);
+      }
+      if (!participant && this.participants.size === 1) {
+        // A server that does not say whose stream it is: with exactly one other person there is no doubt.
+        participant = Array.from(this.participants.values())[0];
+      }
+      if (!participant) {
+        console.warn("[MathsyMeet Engine] Ignoring a stream with no owner id:", producerId);
+        try { consumer.close(); } catch {}
+        this.consumers.delete(consumer.id);
+        return;
       }
 
-      const isScreenSource =
-        source === "screen" ||
-        data?.appData?.mediaType === "screen" ||
-        data?.appData?.source === "screen" ||
-        (kind === "video" && participant.videoTrack && participant.videoTrack.id !== consumer.track.id);
-
-      const isScreenAudioSource =
-        source === "screenAudio" ||
-        source === "screen-audio" ||
-        data?.appData?.mediaType === "screenAudio" ||
-        data?.appData?.source === "screenAudio" ||
-        (kind === "audio" && (participant.screenTrack || isScreenSource) && participant.audioTrack && participant.audioTrack.id !== consumer.track.id);
-
-      if (isScreenSource) {
+      const slot = trackSlotFor(kind, source, data?.appData?.source, data?.appData?.mediaType);
+      if (slot === "screen") {
         participant.screenTrack = consumer.track;
         console.log(`[MathsyMeet Engine] Attached remote SCREEN track for peer:`, participant.id);
-      } else if (isScreenAudioSource) {
+      } else if (slot === "screenAudio") {
         participant.screenAudioTrack = consumer.track;
         console.log(`[MathsyMeet Engine] Attached remote SCREEN AUDIO track for peer:`, participant.id);
-      } else if (kind === "video") {
+      } else if (slot === "video") {
         participant.videoTrack = consumer.track;
         participant.isVideoMuted = false;
         console.log(`[MathsyMeet Engine] Attached remote VIDEO track for peer:`, participant.id);
-      } else if (kind === "audio") {
+      } else {
         participant.audioTrack = consumer.track;
         participant.isAudioMuted = false;
         console.log(`[MathsyMeet Engine] Attached remote AUDIO track for peer:`, participant.id);
@@ -1776,8 +1922,8 @@ export class MathsyMediasoupEngine {
       consumer.track.addEventListener("unmute", () => {
         console.log(`[MathsyMeet Engine] Remote ${kind} track UNMUTED from peer:`, participant?.id);
         if (participant) {
-          if (kind === "video") participant.isVideoMuted = false;
-          if (kind === "audio" && !isScreenAudioSource) participant.isAudioMuted = false;
+          if (slot === "video") participant.isVideoMuted = false;
+          if (slot === "audio") participant.isAudioMuted = false;
           this.notifyParticipants();
         }
       });
@@ -1786,6 +1932,8 @@ export class MathsyMediasoupEngine {
       this.notifyParticipants();
     } catch (err: any) {
       console.warn("[MathsyMeet Engine] consumeTrack error:", err.message);
+    } finally {
+      this.consumingProducers.delete(producerId);
     }
   }
 
@@ -2535,6 +2683,9 @@ export class MathsyMediasoupEngine {
 
   public disconnect() {
     this.connectGeneration++;
+    clearTimeout(this.authRetryTimer);
+    this.authRetryTimer = null;
+    this.consumingProducers.clear();
     for (const t of this.iceRestartTimers.values()) clearTimeout(t);
     for (const t of this.pendingPeerLeftTimers.values()) clearTimeout(t);
     this.pendingPeerLeftTimers.clear();
@@ -2555,9 +2706,13 @@ export class MathsyMediasoupEngine {
     }
     this.peerLastSeen.clear();
 
-    try {
-      this.leaveRoom();
-    } catch {}
+    if (!this.replacedByNewerSession) {
+      // (When a newer connection of this same identity took over, there is nobody to say goodbye for:
+      // a "left" message now would be about the person who is still in the class.)
+      try {
+        this.leaveRoom();
+      } catch {}
+    }
     this.disableAudio();
     this.disableVideo();
     this.stopScreenShare();
