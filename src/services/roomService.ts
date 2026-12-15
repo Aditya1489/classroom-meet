@@ -96,6 +96,31 @@ export async function getRoomRole(code: string, accessToken?: string): Promise<R
 
 
 /**
+ * Asks the media server about a demo room: does it exist, how much of its 30 minutes is left, and is
+ * the caller (shown by the demo host token) the one who started it.
+ * Returns null when the server could not be asked (a network hiccup, or a media server that does not
+ * have this endpoint yet), so that is not mistaken for "no such demo".
+ *
+ * The address matters: on the live server /api/rooms/* is routed to the backend, which has no record of
+ * demo rooms and would answer "does not exist". /api/demo-room/* reaches the media server.
+ */
+export async function getDemoRoomStatus(code: string, hostToken?: string): Promise<RoomRoleResponse | null> {
+  const serverUrl = getServerUrl();
+  if (!serverUrl) return null;
+  try {
+    const res = await fetch(`${serverUrl}/api/demo-room/${encodeURIComponent(code)}`, {
+      headers: hostToken ? { Authorization: `Bearer ${hostToken}` } : {},
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data && typeof data.exists === "boolean" ? (data as RoomRoleResponse) : null;
+  } catch {
+    return null;
+  }
+}
+
+
+/**
  * Creates an instant 30-minute demo room on the server (max 5 participants).
  * Rate-limited per IP, does not require Google sign-in.
  */

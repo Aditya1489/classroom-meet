@@ -13,6 +13,9 @@ import { dbClient } from "./lib/dbClient";
 import { Video, ArrowLeft, RefreshCw, Home, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 
+/** The demo room being created for the /demo link (shared by repeated runs of the load effect). */
+let pendingDemoRoom: ReturnType<typeof createDemoRoom> | null = null;
+
 export default function App() {
   const [currentView, setCurrentView] = useState<"landing" | "lobby" | "room" | "left" | "pair" | "embed" | "dashboard" | "admin">("landing");
   const [activeMeetingCode, setActiveMeetingCode] = useState<string>("");
@@ -22,6 +25,8 @@ export default function App() {
     displayName: string;
     presentImmediately: boolean;
     role: "tutor" | "student";
+    isHost?: boolean;
+    isDemo?: boolean;
   }>({
     micMuted: false,
     camOff: false,
@@ -84,7 +89,19 @@ export default function App() {
           }
         }
         toast.info("Starting instant 30-minute demo room...");
-        createDemoRoom()
+        // One demo room per page load: in development React runs this effect twice (StrictMode), which
+        // would create two rooms (and move the person from one to the other mid-join).
+        if (!pendingDemoRoom) {
+          const creating = createDemoRoom();
+          pendingDemoRoom = creating;
+          // Remembered only while it is being created: a later visit to /demo (or a retry after a
+          // failure) must ask for a new room, not replay this answer.
+          const forget = () => {
+            if (pendingDemoRoom === creating) pendingDemoRoom = null;
+          };
+          creating.then(forget, forget);
+        }
+        pendingDemoRoom
           .then(({ code, token }) => {
             sessionStorage.setItem(`demo_token_${code}`, token);
             setActiveMeetingCode(code);
@@ -228,6 +245,7 @@ export default function App() {
     presentImmediately: boolean;
     role: "tutor" | "student";
     isHost?: boolean;
+    isDemo?: boolean;
   }) => {
     setJoinOptions(options);
     if (activeMeetingCode) {

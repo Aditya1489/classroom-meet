@@ -1,5 +1,6 @@
 import { Device } from "mediasoup-client";
 import { io, Socket } from "socket.io-client";
+import { needsGuestToken, pickHandshakeToken } from "./demoAccess";
 import {
   stripPeerSuffix,
   isSamePerson,
@@ -138,11 +139,9 @@ function isSupabaseES256Token(token: string | undefined): boolean {
   }
 }
 
-function getEffectiveToken(token: string | undefined, userId: string, role: string, userName: string): string {
-  if (isSupabaseES256Token(token) || isParticipantToken(token)) {
-    return token!.trim();
-  }
-  return "";
+/** Tokens the media server verifies as a real account (Supabase) or a class pass issued by the backend. */
+function isTrustedClassToken(token: string | undefined): boolean {
+  return isSupabaseES256Token(token) || isParticipantToken(token);
 }
 
 // Server-issued SaaS participant token (HS256, iss "mathsy-meet-saas"), verified by the SFU.
@@ -255,6 +254,7 @@ export class MathsyMediasoupEngine {
   public isServerOwner: boolean = false;
   public isDemo: boolean = false;
   public demoRemainingSec: number | null = null;
+  private isDemoClass = false;
   public onDemoRoomEnded?: () => void;
   public getAuthToken(): string {
     return this.activeToken;
@@ -308,8 +308,12 @@ export class MathsyMediasoupEngine {
     const stale = this.authRejected || tokenExpiresWithin(this.activeToken, Date.now(), 10 * 60 * 1000);
     if (stale && this.tokenProvider) {
       try {
-        const next = String((await this.tokenProvider()) || "").trim();
-        if (next && (isParticipantToken(next) || isSupabaseES256Token(next))) {
+        const next = pickHandshakeToken({
+          isDemo: this.isDemoClass,
+          provided: String((await this.tokenProvider()) || ""),
+          isTrusted: isTrustedClassToken,
+        });
+        if (next) {
           if (next !== this.activeToken) console.log("[MathsyMeet Engine] Class token renewed for this connection");
           this.activeToken = next;
           this.authRejected = false;
@@ -426,6 +430,11 @@ export class MathsyMediasoupEngine {
     this.isHostUser = isHost;
   }
 
+  /** Set by the class page before connecting: true only for a class the lobby confirmed as a running demo. */
+  public setDemoClass(isDemo: boolean) {
+    this.isDemoClass = isDemo === true;
+  }
+
   public removeParticipant(identifier: string, name?: string) {
     if (this.handlePeerLeftFn) {
       this.handlePeerLeftFn({ id: identifier, userId: identifier, name });
@@ -515,8 +524,12 @@ export class MathsyMediasoupEngine {
     this.currentUserId = sanitizedUserId;
     this.myName = userName || "";
 
-    let effectiveToken = token && token.trim().length > 0 ? token.trim() : "";
-    if (!effectiveToken) {
+    // Demo classes need no sign-in: there, someone without a usable token of their own gets a guest
+    // token from the media server. Guest tokens are presented in demo rooms only (see demoAccess.ts),
+    // and "demo" is what the class page was told by the lobby, never a guess from the room code.
+    const providedToken = token && token.trim().length > 0 ? token.trim() : "";
+    let guestToken = "";
+    if (needsGuestToken({ isDemo: this.isDemoClass, provided: providedToken, isTrusted: isTrustedClassToken })) {
       try {
         const guestRes = await fetch(`${this.signalingUrl.replace(/\/$/, "")}/api/guest-token`, {
           method: "POST",
@@ -525,18 +538,23 @@ export class MathsyMediasoupEngine {
         });
         if (guestRes.ok) {
           const guestData = await guestRes.json();
-          effectiveToken = guestData.token;
+          guestToken = typeof guestData?.token === "string" ? guestData.token : "";
+        } else {
+          console.warn("[MathsyMeet Engine] Guest token request refused:", guestRes.status);
         }
       } catch (err: any) {
-        console.warn("[MathsyMeet Engine] Fallback guest token generator used:", err.message);
+        console.warn("[MathsyMeet Engine] Guest token request failed:", err.message);
       }
     }
 
-    if (!effectiveToken || !isSupabaseES256Token(effectiveToken)) {
-      effectiveToken = getEffectiveToken(token, sanitizedUserId, role, userName);
-    }
-    const isES256 = isSupabaseES256Token(effectiveToken) || isParticipantToken(effectiveToken);
-    this.activeToken = isES256 ? effectiveToken : "";
+    const effectiveToken = pickHandshakeToken({
+      isDemo: this.isDemoClass,
+      provided: providedToken,
+      guest: guestToken,
+      isTrusted: isTrustedClassToken,
+    });
+    const hasToken = effectiveToken.length > 0;
+    this.activeToken = effectiveToken;
 
     if (generation !== this.connectGeneration) {
       // disconnect() (or a newer connect()) happened while we were fetching a token: don't join.
@@ -637,14 +655,14 @@ export class MathsyMediasoupEngine {
         failConnect(new Error("SFU connection timed out after 15000ms"));
       }, 15000);
 
-      const authPayload: any = isES256 ? { token: effectiveToken } : {};
+      const authPayload: any = hasToken ? { token: effectiveToken } : {};
       const queryPayload: any = {
         classId: roomId,
         name: userName,
         role: role === "host" ? "tutor" : "student",
         peerIdentity: sanitizedUserId,
       };
-      if (isES256) {
+      if (hasToken) {
         queryPayload.token = effectiveToken;
       }
 
@@ -742,6 +760,13 @@ export class MathsyMediasoupEngine {
 
       this.socket.on("connect_error", (err) => {
         console.error("[MathsyMeet Engine] Socket connection error:", err.message);
+        if (/^DEMO_ENDED:/.test(String(err?.message || ""))) {
+          // The demo's time is up and the media server lets nobody back in. This is not a token problem,
+          // so there is nothing to retry: tell the class page, which closes the class.
+          this.onDemoRoomEnded?.();
+          failConnect(err);
+          return;
+        }
         if (settled && isAuthRejection(err?.message)) {
           // Refused because of the token (it expired during the class). socket.io does not retry a
           // refusal by itself, so get a new token and try again a few times.

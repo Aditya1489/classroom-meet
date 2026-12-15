@@ -25,7 +25,8 @@ import { useAuth } from "../../auth/authContext";
 import { AuthRoleModal } from "../auth/AuthRoleModal";
 import { SignOutConfirmModal } from "../auth/SignOutConfirmModal";
 import { dbClient, API_BASE } from "../../lib/dbClient";
-import { getRoomRole } from "../../services/roomService";
+import { getDemoRoomStatus, type RoomRoleResponse } from "../../services/roomService";
+import { demoJoinAllowed, demoLobbyState, isDemoRoomCode, readDemoHostToken } from "../../engine/demoAccess";
 import { isParkedWithoutRequest, needsFreshRoomCheck, shouldKeepCheckingRoom } from "./lobbyGate";
 import { isMobileDevice, enterMobileFullscreenAndLandscape } from "../../lib/mobileFullscreen";
 
@@ -40,6 +41,7 @@ interface LobbyViewProps {
     presentImmediately: boolean;
     role: "tutor" | "student";
     isHost?: boolean;
+    isDemo?: boolean;
   }) => void;
   onBackToHome: () => void;
 }
@@ -82,19 +84,31 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
   const [roomRecord, setRoomRecord] = useState<any>(null);
   const [isReactivating, setIsReactivating] = useState(false);
   const [isOwner, setIsOwner] = useState(false);
+  // Demo class (no sign-in): the browser tab that started the demo holds its host token. The media
+  // server is what decides the role; this only chooses which buttons the lobby shows.
+  const isDemoRoom = isDemoRoomCode(meetingCode);
+  const demoHostToken = readDemoHostToken(meetingCode, typeof window !== "undefined" ? window.sessionStorage : null);
   const [isRoomHost, setIsRoomHost] = useState<boolean>(() => {
+    if (isDemoRoom) return Boolean(demoHostToken);
     const fromSession = typeof window !== "undefined" && sessionStorage.getItem(`mathsy_host_${meetingCode}`) === "true";
     return Boolean(isHostFromLanding || fromSession);
   });
+  // undefined = not answered yet, null = the media server could not be asked.
+  const [demoAnswer, setDemoAnswer] = useState<RoomRoleResponse | null | undefined>(undefined);
+  const demoState = demoLobbyState(demoAnswer);
+  const demoClosed = isDemoRoom && (demoState === "ended" || demoState === "missing");
+  // The door of a demo opens only once the media server has confirmed that the demo exists and is
+  // running. Until then (no answer yet, or it could not be asked) nobody is let in.
+  const demoNotReady = isDemoRoom && !demoClosed && !demoJoinAllowed(demoState);
+  const [demoCheckAttempt, setDemoCheckAttempt] = useState(0);
   const [isAskingToJoin, setIsAskingToJoin] = useState(false);
   const [activeKnockId, setActiveKnockId] = useState<string | null>(null);
   const [knockStatus, setKnockStatus] = useState<"waiting_for_host" | "pending" | "admitted" | "denied" | null>(null);
   const [isSubmittingKnock, setIsSubmittingKnock] = useState(false);
   const [admissionError, setAdmissionError] = useState<string | null>(null);
 
-  const isDemoRoom = meetingCode.startsWith("demo-") || Boolean(sessionStorage.getItem(`demo_token_${meetingCode}`));
-
-  const isStudentAccount = profile?.role === "student" || ssoSessionUser?.role === "student";
+  // In a demo the role comes from the demo itself (who started it), not from the account type.
+  const isStudentAccount = !isDemoRoom && (profile?.role === "student" || ssoSessionUser?.role === "student");
   const isTutorOnly = isRoomHost;
   const [selectedRole, setSelectedRole] = useState<"tutor" | "student">(
     isStudentAccount || !isRoomHost ? "student" : "tutor"
@@ -246,7 +260,44 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
     checkRole();
   }, [meetingCode, isDemoRoom, profile?.id, session?.access_token]);
 
+  // Demo rooms live on the media server: ask it whether this demo is still running and whether this
+  // browser is the one that started it.
+  useEffect(() => {
+    if (!meetingCode || !isDemoRoom) return;
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    getDemoRoomStatus(meetingCode, demoHostToken || undefined).then((answer) => {
+      if (cancelled) return;
+      setDemoAnswer(answer);
+      if (!answer) {
+        // Could not be asked. Try a few more times by itself; after that the notice offers "Try again".
+        if (demoCheckAttempt < 3) retryTimer = setTimeout(() => setDemoCheckAttempt((n) => n + 1), 3000);
+        return;
+      }
+      const host = Boolean(answer.isOwner);
+      setIsRoomHost(host);
+      setIsOwner(host);
+      setSelectedRole(host ? "tutor" : "student");
+      if (host) sessionStorage.setItem(`mathsy_host_${meetingCode}`, "true");
+      else sessionStorage.removeItem(`mathsy_host_${meetingCode}`);
+    });
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [meetingCode, isDemoRoom, demoHostToken, demoCheckAttempt]);
+
+  const recheckDemo = () => {
+    setDemoAnswer(undefined);
+    setDemoCheckAttempt((n) => Math.max(n, 3) + 1);
+  };
+
   const handleAskToJoin = async () => {
+    // A demo has no host admission and no room record in the backend: people enter directly.
+    if (isDemoRoom) {
+      handleJoinWithRole("student");
+      return;
+    }
     const fallbackPrefix = selectedRole === "tutor" ? "Tutor" : "Student";
     const finalName = displayName.trim() || profile?.name || `${fallbackPrefix} ${Math.floor(100 + Math.random() * 900)}`;
 
@@ -487,16 +538,27 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
       presentImmediately: present,
       role: finalRole,
       isHost: isRoomHost,
+      // Tells the class page that the media server confirmed this room as a running demo class.
+      isDemo: isDemoRoom && demoJoinAllowed(demoState),
     });
   };
 
   const handleJoinWithRole = (role: "tutor" | "student", present = false) => {
+    if (demoClosed) {
+      toast.info(demoState === "ended" ? "This demo has ended (30-minute limit)." : "This demo link is no longer valid.");
+      return;
+    }
+    if (isDemoRoom && !demoJoinAllowed(demoState)) {
+      toast.info(demoState === "checking" ? "Checking this demo class. Try again in a moment." : "Couldn't check this demo class. Check your connection and try again.");
+      return;
+    }
     // If not room host and not demo, require host admission via knocking
     if (!isRoomHost && !isDemoRoom && knockStatus !== "admitted") {
       handleAskToJoin();
       return;
     }
-    handleJoinDirect(isRoomHost ? "tutor" : "student", present);
+    // A demo room has no room record to wait for: the media server lets people in (max 5, 30 minutes).
+    handleJoinDirect(isRoomHost ? "tutor" : "student", present, isDemoRoom);
   };
 
   const copyMeetingLink = () => {
@@ -1202,12 +1264,43 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                 />
               </div>
 
+              {demoClosed && (
+                <div className="w-full rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-left" role="status">
+                  <p className="text-xs font-semibold text-[#f3eee6]">
+                    {demoState === "ended" ? "This demo has ended" : "This demo link is no longer valid"}
+                  </p>
+                  <p className="text-xs text-[#a39e94] leading-relaxed mt-1">
+                    Demo classes close after 30 minutes.{" "}
+                    <a href="/demo" className="text-[#f59e0b] hover:underline font-semibold">
+                      Start a new demo
+                    </a>
+                  </p>
+                </div>
+              )}
+
+              {isDemoRoom && demoState === "unknown" && (
+                <div className="w-full rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-left" role="status">
+                  <p className="text-xs font-semibold text-[#f3eee6]">Couldn't check this demo class</p>
+                  <p className="text-xs text-[#a39e94] leading-relaxed mt-1">
+                    The class server did not answer. Check your connection.{" "}
+                    <button type="button" onClick={recheckDemo} className="text-[#f59e0b] hover:underline font-semibold">
+                      Try again
+                    </button>
+                  </p>
+                </div>
+              )}
+
               {/* Explicit Join Action Buttons */}
               <div className="w-full space-y-2.5 pt-1">
                 {isRoomHost ? (
                   <>
                     <button
+                      disabled={demoClosed || demoNotReady}
                       onClick={async () => {
+                        if (isDemoRoom) {
+                          handleJoinWithRole("tutor", false);
+                          return;
+                        }
                         try {
                           await dbClient.reactivateRoom(meetingCode);
                         } catch (e) {
@@ -1231,7 +1324,12 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                     </button>
 
                     <button
+                      disabled={demoClosed || demoNotReady}
                       onClick={async () => {
+                        if (isDemoRoom) {
+                          handleJoinWithRole("tutor", true);
+                          return;
+                        }
                         try {
                           await dbClient.reactivateRoom(meetingCode);
                         } catch (e) {
@@ -1248,13 +1346,23 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                 ) : (
                   <button
                     onClick={handleAskToJoin}
-                    disabled={isSubmittingKnock}
+                    disabled={isSubmittingKnock || demoClosed || demoNotReady}
                     className="w-full py-3.5 bg-[#f59e0b] hover:bg-[#d97706] text-[#0e0d0b] rounded-lg font-bold text-xs transition shadow-lg shadow-[#f59e0b]/25 flex items-center justify-center gap-2 cursor-pointer hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50"
                   >
                     {isSubmittingKnock ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
                         Asking to join...
+                      </>
+                    ) : isDemoRoom && demoState === "checking" ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Checking demo...
+                      </>
+                    ) : isDemoRoom ? (
+                      <>
+                        <Sparkles className="w-4 h-4" />
+                        Join demo class
                       </>
                     ) : roomRecord && !roomRecord.is_active ? (
                       <>

@@ -25,6 +25,7 @@ import { FloatingMeetOverlay } from "./FloatingMeetOverlay";
 import { NetBars } from "./NetBars";
 import { useWakeLock } from "@/pwa/pwa";
 import type { NetQuality } from "@/engine/mediasoupClient";
+import { isConfirmedDemoClass, readDemoHostToken } from "@/engine/demoAccess";
 import { generateTabletCode } from "../../utils/tabletCode";
 import { prepareClassNotesForHandOff } from "../../utils/whiteboardPdf";
 import { useAuth } from "../../auth/authContext";
@@ -107,6 +108,8 @@ interface MeetingRoomProps {
     userId?: string;
     token?: string;
     isHost?: boolean;
+    /** Set by the lobby only, after the media server confirmed that this room is a running demo class. */
+    isDemo?: boolean;
   };
   onLeaveMeeting: (reason?: string) => void;
 }
@@ -280,6 +283,10 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
   >("connecting");
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [isDemo, setIsDemo] = useState<boolean>(meetingCode.startsWith("demo-"));
+  // A demo class for everything that matters (which token is shown, whether the backend is involved,
+  // who decides the role): only when the lobby confirmed it with the media server. The room code alone
+  // does not decide this, because a normal class can be given a code that starts with "demo-".
+  const isDemoClass = isConfirmedDemoClass(meetingCode, initialOptions.isDemo);
   const [demoRemainingSec, setDemoRemainingSec] = useState<number | null>(meetingCode.startsWith("demo-") ? 1800 : null);
   const [isDemoEnded, setIsDemoEnded] = useState<boolean>(false);
 
@@ -1046,6 +1053,14 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
         isHostRef.current = false;
         setGrantedRole("student");
         window.sessionStorage.removeItem(`mathsy_host_${meetingCode}`);
+      } else if (isDemoClass) {
+        // A demo room is the exception to the rule above: it has no database record, so the media
+        // server (which checks the demo host token) is the authority and its "not the host" is final.
+        setIsHost(false);
+        isHostRef.current = false;
+        engine.setIsHostUser(false);
+        setGrantedRole("student");
+        window.sessionStorage.removeItem(`mathsy_host_${meetingCode}`);
       }
       if (roomData?.isDemo) {
         setIsDemo(true);
@@ -1498,18 +1513,31 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
       session?.access_token ||
       "";
 
-    // Record self in room attendance in PostgreSQL with server-verified role
-    dbClient
-      .recordParticipantJoin(
-        {
-          room_code: meetingCode,
-          user_id: myUserId,
-          display_name: myName,
-          role: isHostRef.current ? "tutor" : "student",
-        },
-        authToken
-      )
-      .then((joinRes) => {
+    // Demo class: the browser that started the demo holds the demo host token. It is shown to the media
+    // server only (demo rooms do not exist in the backend) and comes before an account token, so a
+    // signed-in person is still the tutor of the demo they started.
+    const demoHostToken = isDemoClass
+      ? readDemoHostToken(meetingCode, typeof window !== "undefined" ? window.sessionStorage : null)
+      : "";
+    const sfuAuthToken = demoHostToken || authToken;
+    engine.setDemoClass(isDemoClass);
+
+    // Record self in room attendance in PostgreSQL with server-verified role.
+    // A demo room exists only on the media server (no room record, attendance or admission in the
+    // backend), so there is nothing to record and nothing for the backend to refuse: in a demo the role
+    // comes from the media server alone (engine.onRoleAssigned).
+    const attendance = isDemoClass
+      ? Promise.resolve(null)
+      : dbClient.recordParticipantJoin(
+          {
+            room_code: meetingCode,
+            user_id: myUserId,
+            display_name: myName,
+            role: isHostRef.current ? "tutor" : "student",
+          },
+          authToken
+        );
+    attendance.then((joinRes) => {
         if (joinRes) {
           // If server rejected non-host because class hasn't started or admission is required, boot back to lobby
           if (!isHostRef.current && (joinRes.code === "CLASS_NOT_STARTED" || joinRes.code === "ADMISSION_REQUIRED" || (joinRes.error && !joinRes.isHost))) {
@@ -1575,6 +1603,9 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
     // The SFU only accepts participant tokens (embed/SaaS) or Supabase tokens. A direct /meet
     // app session token is exchanged for a short-lived participant token first.
     const resolveSfuToken = async (): Promise<string> => {
+      // A demo room lives on the media server only: there is no class token to fetch from the backend.
+      // The engine presents the demo host token, an account token, or a guest token it requests itself.
+      if (isDemoClass) return sfuAuthToken;
       if (!authToken) return authToken;
       try {
         const b64 = authToken.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
@@ -1673,6 +1704,9 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
 
   // Authoritative room ownership synchronization when async authentication resolves
   useEffect(() => {
+    // A demo class has no record in the backend: its host is whoever the media server says (the holder
+    // of the demo host token), so there is nothing to ask the backend and nothing it may overrule.
+    if (isDemoClass) return;
     if (!profile?.id && !session?.access_token) return;
     const token =
       session?.access_token ||
@@ -2398,6 +2432,14 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
       onLeaveMeeting(classEndedByHostRef.current ? "host_ended" : undefined);
     }, 150);
   };
+
+  // A demo class closes itself after 30 minutes: the media server ends it and lets nobody back in.
+  // Close the class page with a clear message instead of leaving people in a room that no longer works.
+  useEffect(() => {
+    if (!isDemoEnded || !isDemoClass) return;
+    toast.info("This 30-minute demo class has ended.", { id: "demo-ended", duration: 8000 });
+    handleLeaveMeeting();
+  }, [isDemoEnded, isDemoClass]);
 
   // Authoritative database participant reconciliation:
   // PostgreSQL room_participants (left_at IS NULL) is the single source of truth for who is admitted & active.
