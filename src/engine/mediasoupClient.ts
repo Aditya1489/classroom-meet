@@ -2275,6 +2275,9 @@ export class MathsyMediasoupEngine {
   }
 
   public stopScreenShare() {
+    // This also runs for everybody who leaves the class. Only somebody who was sharing has a share
+    // to call off: a student's "stopped" used to take the others out of the tutor's shared screen.
+    const wasSharing = Boolean(this.localScreenTrack || this.producers.get("screen"));
     if (this.localScreenTrack) {
       this.localScreenTrack.stop();
       this.localScreenTrack = null;
@@ -2288,7 +2291,7 @@ export class MathsyMediasoupEngine {
       this.socket?.emit("producerClose", { producerId: prodId });
     }
     this.stopScreenAudio();
-    this.broadcastScreenShareState(this.roomId, false, this.isHostUser);
+    if (wasSharing) this.broadcastScreenShareState(this.roomId, false, this.isHostUser);
     this.onScreenShareEnded?.();
   }
 

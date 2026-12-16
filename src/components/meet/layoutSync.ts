@@ -21,3 +21,15 @@ export function layoutAfterWhiteboardState(prev: MeetLayoutMode, whiteboardOpen:
 export function toastBottomOffset(landscapeSplit: boolean): string | null {
   return landscapeSplit ? "12px" : null;
 }
+
+/**
+ * Whether a class control message is the tutor's. The media server writes `senderRole` and `isHost`
+ * on every message it passes on, from the sender's own sign-in - a sender cannot fake them.
+ *
+ * Used for "screen share started / stopped": students act on it at once, and every app used to send
+ * "stopped" when its user left the class, which took the others out of the tutor's shared screen.
+ */
+export function isFromTutor(msg: { senderRole?: unknown; isHost?: unknown } | null | undefined): boolean {
+  if (!msg) return false;
+  return msg.isHost === true || msg.senderRole === "tutor" || msg.senderRole === "host";
+}

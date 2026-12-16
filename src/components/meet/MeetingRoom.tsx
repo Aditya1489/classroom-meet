@@ -97,7 +97,7 @@ import {
 } from "../../services/youtubeService";
 import { toast } from "sonner";
 import { chatLockNotice } from "./chatLockNotice";
-import { layoutAfterWhiteboardState, toastBottomOffset } from "./layoutSync";
+import { isFromTutor, layoutAfterWhiteboardState, toastBottomOffset } from "./layoutSync";
 
 interface MeetingRoomProps {
   meetingCode: string;
@@ -1448,6 +1448,9 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
         const ctrlRoom = (ctrl.roomCode || "").toLowerCase().trim();
         const curRoom = meetingCode.toLowerCase().trim();
         if (ctrlRoom && curRoom && ctrlRoom !== curRoom) return;
+        // Only the tutor's word counts here (the server stamps who sent a message): a student's copy
+        // must neither close the others' whiteboard nor take them out of the tutor's shared screen.
+        if (!isFromTutor(ctrl)) return;
         if (!isHostRef.current) {
           const shouldOpen = Boolean(ctrl.isOpen);
           if (shouldOpen) {
