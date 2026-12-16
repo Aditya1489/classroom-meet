@@ -97,7 +97,7 @@ import {
 } from "../../services/youtubeService";
 import { toast } from "sonner";
 import { chatLockNotice } from "./chatLockNotice";
-import { layoutAfterWhiteboardState } from "./layoutSync";
+import { layoutAfterWhiteboardState, toastBottomOffset } from "./layoutSync";
 
 interface MeetingRoomProps {
   meetingCode: string;
@@ -2657,6 +2657,16 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
   // Activated strictly on mobile devices in horizontal orientation when Whiteboard or Screen Share is active
   const isMobileLandscape = isMobile && isLandscape;
   const isMobileLandscapeSplit = isMobileLandscape && (showWhiteboard || layoutMode === "whiteboard" || (layoutMode === "screenshare" && isAnyoneScreenSharing));
+  // Messages (toasts) drop to the bottom edge in the landscape split; see toastBottomOffset.
+  useEffect(() => {
+    const root = document.documentElement;
+    const gap = toastBottomOffset(isMobileLandscapeSplit);
+    if (gap) root.style.setProperty("--mathsy-toast-bottom", gap);
+    else root.style.removeProperty("--mathsy-toast-bottom");
+    return () => {
+      root.style.removeProperty("--mathsy-toast-bottom");
+    };
+  }, [isMobileLandscapeSplit]);
   // In the landscape split the board's own tool bar is hidden to leave room for the board - but only
   // for people who are watching. Whoever may draw (tutor, pen device, allowed student) keeps it.
   const boardShownInSplit = showWhiteboard || layoutMode === "whiteboard";

@@ -293,8 +293,8 @@ export default function App() {
         theme="dark"
         richColors
         closeButton
-        offset={{ bottom: 96, left: 16 }}
-        mobileOffset={{ bottom: 76, left: 12, right: 12 }}
+        offset={{ bottom: "var(--mathsy-toast-bottom, 96px)", left: 16 }}
+        mobileOffset={{ bottom: "var(--mathsy-toast-bottom, 76px)", left: 12, right: 12 }}
         toastOptions={{ duration: 4000 }}
       />
 

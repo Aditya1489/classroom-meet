@@ -11,3 +11,13 @@ export function layoutAfterWhiteboardState(prev: MeetLayoutMode, whiteboardOpen:
   if (whiteboardOpen) return "whiteboard";
   return prev === "whiteboard" ? "grid" : prev;
 }
+
+/**
+ * How far above the bottom edge the app's short messages sit while a phone is held sideways with the
+ * board or a screen share on stage. There is no row of buttons at the bottom in that layout, so the
+ * usual gap would put every message in the middle of the board - and a stroke that starts on a
+ * message is not drawn. `null` keeps the app-wide default.
+ */
+export function toastBottomOffset(landscapeSplit: boolean): string | null {
+  return landscapeSplit ? "12px" : null;
+}

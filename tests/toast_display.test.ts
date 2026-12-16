@@ -55,12 +55,14 @@ describe("The app's short messages are shown", () => {
     // Top-centre was tried first and, with the whiteboard open, lay right over the board's tools
     // (slide, pen, eraser, colours) - for 30 seconds in the case of "wants to draw on the board".
     assert.match(display, /position="bottom-left"/);
-    const bottom = Number(display.match(/\boffset=\{\{[^}]*bottom:\s*(\d+)/)?.[1]);
+    // The distance is a CSS variable with a default: the class page lowers it while a phone is held
+    // sideways with the board on stage, where there is no row of buttons to stay clear of.
+    const bottom = Number(display.match(/\boffset=\{\{[^}]*bottom:\s*"var\(--mathsy-toast-bottom, (\d+)px\)"/)?.[1]);
     assert.ok(bottom >= 88 && bottom <= 120, `on a computer the class's buttons take the lowest 80 px; the messages start ${bottom} px up`);
     const phone = display.match(/\bmobileOffset=\{\{([^}]*)\}\}/)?.[1] ?? "";
     // The row of buttons is 64 px high on a phone, the phone's own home bar included (its padding
     // is taken out of those 64 px), so nothing has to be added for that bar here.
-    const phoneBottom = Number(phone.match(/bottom:\s*(\d+)/)?.[1]);
+    const phoneBottom = Number(phone.match(/bottom:\s*"var\(--mathsy-toast-bottom, (\d+)px\)"/)?.[1]);
     assert.ok(phoneBottom >= 72 && phoneBottom <= 96, `on a phone the messages start ${phoneBottom} px up`);
     const bar = read("src/components/meet/MeetingRoom.tsx").match(/className=\{`h-16 sm:h-20 shrink-0[^`]*pb-\[max\(0\.5rem,env\(safe-area-inset-bottom,0px\)\)\]/);
     assert.ok(bar, "the class's row of buttons is still 64 px on a phone and 80 px otherwise (if this changes, change the offsets with it)");

@@ -1184,7 +1184,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
               </div>
 
               {/* Role Selection Cards */}
-              <div className={`w-full space-y-2 text-left ${isStudentAccount || isTutorOnly ? "phone-land:hidden" : ""}`}>
+              <div className="w-full space-y-2 text-left phone-land:hidden">
                 <label className="text-[11px] font-mono font-semibold text-[#a39e94] block uppercase tracking-wider">
                   {isStudentAccount || isTutorOnly ? "Your Meeting Role" : "Select Your Role"}
                 </label>

@@ -11,6 +11,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { toastBottomOffset } from "../src/components/meet/layoutSync";
 
 const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
 const room = read("../src/components/meet/MeetingRoom.tsx");
@@ -47,7 +48,8 @@ describe("Phone landscape UX", () => {
     assert.match(lobby, /className="w-full max-w-md [^"]*phone-land:flex-1/, "join panel takes the rest");
     // with one fixed role there is nothing to choose (the preview already names it): the role card is
     // left out so the name field and the join button fit on the first screen
-    assert.match(lobby, /\$\{isStudentAccount \|\| isTutorOnly \? "phone-land:hidden" : ""\}/);
+    // (a guest in a demo class has one fixed card too)
+    assert.match(lobby, /\{\/\* Role Selection Cards \*\/\}\s*<div className="w-full space-y-2 text-left phone-land:hidden">/);
   });
 
   it("MLU-03 the board's tool bar stays for whoever may draw (tutor, pen device, allowed student)", () => {
@@ -99,6 +101,19 @@ describe("Phone landscape UX", () => {
     assert.match(panel, /sideMenuOpen \? "flex-1 min-h-\[85px\] max-h-\[50%\]" : "h-\[32%\] min-h-\[85px\] shrink-0"/);
     assert.match(room, /const sideMenuOpen = mobileSidebarTab !== "chat" && mobileSidebarTab !== "participants";/);
     assert.match(panel, /grid grid-cols-2 very-short:grid-cols-4 gap-1/);
+  });
+
+  it("MLU-11 with the board on stage the messages sit at the bottom edge, not over the middle of the board", () => {
+    // No row of buttons exists in the landscape split, so the usual 96 px gap put every message in the
+    // middle of the drawing area - and a stroke that starts on a message is not drawn.
+    assert.equal(toastBottomOffset(true), "12px");
+    assert.equal(toastBottomOffset(false), null, "everywhere else the app-wide default stays");
+    assert.match(room, /const gap = toastBottomOffset\(isMobileLandscapeSplit\);/);
+    assert.match(room, /root\.style\.setProperty\("--mathsy-toast-bottom", gap\)/);
+    assert.match(room, /return \(\) => \{\s*root\.style\.removeProperty\("--mathsy-toast-bottom"\);\s*\};/, "cleared when the class page closes");
+    const app = read("../src/App.tsx");
+    assert.match(app, /offset=\{\{ bottom: "var\(--mathsy-toast-bottom, 96px\)", left: 16 \}\}/);
+    assert.match(app, /mobileOffset=\{\{ bottom: "var\(--mathsy-toast-bottom, 76px\)", left: 12, right: 12 \}\}/);
   });
 
   it("MLU-10 `no-scrollbar` (used on chip rows, tool rows and this panel) is a real style", () => {
