@@ -11,7 +11,7 @@ import { sanitizeUrlToken } from "./types/embedProtocol";
 import { createDemoRoom } from "./services/roomService";
 import { dbClient } from "./lib/dbClient";
 import { Video, ArrowLeft, RefreshCw, Home, Sparkles } from "lucide-react";
-import { toast } from "sonner";
+import { Toaster, toast } from "sonner";
 
 /** The demo room being created for the /demo link (shared by repeated runs of the load effect). */
 let pendingDemoRoom: ReturnType<typeof createDemoRoom> | null = null;
@@ -284,6 +284,20 @@ export default function App() {
 
   return (
     <div className="w-full min-h-screen bg-[#0e0d0b] text-[#f3eee6] selection:bg-[#f59e0b]/30 selection:text-[#f3eee6]">
+      {/* Where every toast(...) of the app is drawn - for all screens. Without it no message is shown
+          at all, the ones with buttons ("wants to draw on the board": Allow / Deny) included.
+          Bottom left, just above the class's row of buttons (80 px high; 64 px on a phone): at the
+          top the messages lay over the whiteboard's tools, lower down over the microphone button. */}
+      <Toaster
+        position="bottom-left"
+        theme="dark"
+        richColors
+        closeButton
+        offset={{ bottom: 96, left: 16 }}
+        mobileOffset={{ bottom: 76, left: 12, right: 12 }}
+        toastOptions={{ duration: 4000 }}
+      />
+
       {currentView === "pair" && (
         <PairTabletPage
           onPaired={handleTabletPaired}

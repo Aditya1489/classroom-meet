@@ -96,6 +96,7 @@ import {
   StreamStats,
 } from "../../services/youtubeService";
 import { toast } from "sonner";
+import { chatLockNotice } from "./chatLockNotice";
 
 interface MeetingRoomProps {
   meetingCode: string;
@@ -737,6 +738,8 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
   const [chatMessages, setChatMessages] = useState<ChatMsg[]>([]);
   const [pinnedMessage, setPinnedMessage] = useState<{ text: string; senderName: string } | null>(null);
   const [isChatLocked, setIsChatLocked] = useState(false);
+  /** The chat lock this person has last been told about (see chatLockNotice). */
+  const chatLockToldRef = useRef(false);
   const [mobileSidebarTab, setMobileSidebarTab] = useState<"controls" | "chat" | "participants">("controls");
   const [mobileChatText, setMobileChatText] = useState("");
   const mobileChatBottomRef = useRef<HTMLDivElement>(null);
@@ -1287,7 +1290,10 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
 
     engine.onChatLockChange = (locked) => {
       setIsChatLocked(locked);
-      toast.info(locked ? "Chat has been locked by tutor" : "Chat has been unlocked", { id: "chat-lock" });
+      // Also sent with the room's state on entering and after a reconnect: speak only of a change.
+      const notice = chatLockNotice(chatLockToldRef.current, locked);
+      chatLockToldRef.current = locked;
+      if (notice) toast.info(notice, { id: "chat-lock" });
     };
 
     engine.onPinnedMessageChange = (pin) => {
@@ -2325,6 +2331,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
   // Chat Lock & Pin (Tutor Only)
   const handleToggleChatLock = () => {
     const nextLocked = !isChatLocked;
+    chatLockToldRef.current = nextLocked;
     setIsChatLocked(nextLocked);
     engineRef.current?.setChatLock(nextLocked);
     toast.info(nextLocked ? "Chat locked for students" : "Chat unlocked");
@@ -4204,12 +4211,14 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
           isChatLocked={isChatLocked}
           onToggleChatLock={async () => {
             const nextLock = !isChatLocked;
+            chatLockToldRef.current = nextLock;
             setIsChatLocked(nextLock);
             try {
               await dbClient.setChatLock(meetingCode, nextLock);
               engineRef.current?.emitChatLock(nextLock);
               toast.info(nextLock ? "Chat locked for students" : "Chat unlocked");
             } catch (err: any) {
+              chatLockToldRef.current = !nextLock;
               setIsChatLocked(!nextLock);
               toast.error(err.message || "Failed to toggle chat lock");
             }
