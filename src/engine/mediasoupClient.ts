@@ -379,6 +379,8 @@ export class MathsyMediasoupEngine {
   }
   public onUnmuteRequest?: (request: MicRequestEvent) => void;
   public onControlMessage?: (msg: ControlMessageEvent) => void;
+  /** The server did not pass one of this person's messages on (code: RATE_LIMITED or MESSAGE_TOO_LARGE). */
+  public onRelayRefused?: (code: string) => void;
   public onChatLockChange?: (locked: boolean) => void;
   public onPinnedMessageChange?: (message: { text: string; senderName: string } | null) => void;
   public onClassEnded?: () => void;
@@ -691,6 +693,8 @@ export class MathsyMediasoupEngine {
           failConnect(new Error(err.message || "Room is full (max participants reached)"));
         } else if (err?.code === "SERVER_BUSY") {
           failConnect(new Error(err.message || "Server is currently at maximum capacity. Please try again shortly."));
+        } else if (err?.code === "RATE_LIMITED" || err?.code === "MESSAGE_TOO_LARGE") {
+          this.onRelayRefused?.(err.code);
         }
       });
 

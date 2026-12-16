@@ -98,6 +98,7 @@ import {
 import { toast } from "sonner";
 import { chatLockNotice } from "./chatLockNotice";
 import { isFromTutor, layoutAfterWhiteboardState, toastBottomOffset } from "./layoutSync";
+import { relayRefusedMessage } from "./serverNotices";
 
 interface MeetingRoomProps {
   meetingCode: string;
@@ -1367,6 +1368,12 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
         console.log(`[MicFlow][${req.correlationId || "unknown"}] Added to unmuteRequests queue. New size:`, prev.length + 1);
         return [...prev, req];
       });
+    };
+
+    // The server did not pass a message on (sent too fast, or too long): say so, or it vanishes silently.
+    engine.onRelayRefused = (code) => {
+      const text = relayRefusedMessage(code);
+      if (text) toast.error(text, { id: "relay-refused" });
     };
 
     // Real-time meeting control signals (mic approval, force mute, cancel request)
