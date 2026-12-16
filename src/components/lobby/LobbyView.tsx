@@ -961,9 +961,9 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
       </header>
 
       {/* Main Lobby Section */}
-      <main className="flex-1 flex flex-col lg:flex-row items-center justify-center p-4 sm:p-6 md:p-12 gap-6 md:gap-14 max-w-6xl mx-auto w-full ambient-glow pb-[max(1.5rem,env(safe-area-inset-bottom,0px))]">
+      <main className="flex-1 flex flex-col lg:flex-row items-center justify-center p-4 sm:p-6 md:p-12 gap-6 md:gap-14 max-w-6xl mx-auto w-full ambient-glow pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] phone-land:flex-row phone-land:items-start phone-land:p-3 phone-land:gap-4">
         {/* Left: Camera Preview Window in Techiitfly Bezel Style */}
-        <div className="w-full max-w-lg flex flex-col items-center">
+        <div className="w-full max-w-lg flex flex-col items-center phone-land:w-[44%] phone-land:shrink-0">
           <div className="relative w-full aspect-video bg-[#1a1814] rounded-2xl overflow-hidden border border-[#f3eee6]/10 shadow-2xl flex items-center justify-center">
             {/* Live Camera Stream */}
             <video
@@ -1061,7 +1061,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
         </div>
 
         {/* Right: Join Action Panel */}
-        <div className="w-full max-w-md flex flex-col items-center lg:items-start text-center lg:text-left space-y-5">
+        <div className="w-full max-w-md flex flex-col items-center lg:items-start text-center lg:text-left space-y-5 phone-land:flex-1 phone-land:min-w-0 phone-land:max-w-none phone-land:space-y-3">
           {isAskingToJoin ? (
             <div className="w-full bg-[#161513] border border-[#f3eee6]/15 rounded-2xl p-6 sm:p-8 flex flex-col items-center text-center space-y-6 shadow-2xl relative overflow-hidden">
               {knockStatus === "denied" ? (
@@ -1175,7 +1175,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                 <span className="section-label mb-2">
                   {isDemoRoom ? "🌟 DEMO ROOM (30 MIN LIMIT)" : "LOBBY CHECK-IN"}
                 </span>
-                <h1 className="font-serif text-3xl md:text-4xl font-normal text-[#f3eee6] mb-1">
+                <h1 className="font-serif text-3xl md:text-4xl font-normal text-[#f3eee6] mb-1 phone-land:text-2xl">
                   Ready to enter class?
                 </h1>
                 <p className="text-xs text-[#a39e94]">
@@ -1184,13 +1184,13 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
               </div>
 
               {/* Role Selection Cards */}
-              <div className="w-full space-y-2 text-left">
+              <div className={`w-full space-y-2 text-left ${isStudentAccount || isTutorOnly ? "phone-land:hidden" : ""}`}>
                 <label className="text-[11px] font-mono font-semibold text-[#a39e94] block uppercase tracking-wider">
                   {isStudentAccount || isTutorOnly ? "Your Meeting Role" : "Select Your Role"}
                 </label>
 
                 {isStudentAccount ? (
-                  <div className="p-4 rounded-xl border bg-emerald-500/10 border-emerald-500/40 shadow-lg shadow-emerald-500/10 flex items-start gap-3.5">
+                  <div className="p-4 phone-land:p-2.5 rounded-xl border bg-emerald-500/10 border-emerald-500/40 shadow-lg shadow-emerald-500/10 flex items-start gap-3.5">
                     <div className="p-2.5 rounded-xl bg-emerald-500 text-[#0e0d0b] shrink-0 mt-0.5">
                       <BookOpen className="w-5 h-5" />
                     </div>
@@ -1204,13 +1204,13 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                         </h3>
                         <Check className="w-4 h-4 text-emerald-400" />
                       </div>
-                      <p className="text-xs text-[#a39e94] leading-relaxed mt-1">
+                      <p className="text-xs text-[#a39e94] leading-relaxed mt-1 phone-land:hidden">
                         Entering this classroom as a student with live math whiteboard viewing, hand raising, quizzes & real-time chat.
                       </p>
                     </div>
                   </div>
                 ) : isTutorOnly ? (
-                  <div className="p-4 rounded-xl border bg-[#f59e0b]/10 border-[#f59e0b] shadow-lg shadow-[#f59e0b]/15 flex items-start gap-3.5">
+                  <div className="p-4 phone-land:p-2.5 rounded-xl border bg-[#f59e0b]/10 border-[#f59e0b] shadow-lg shadow-[#f59e0b]/15 flex items-start gap-3.5">
                     <div className="p-2.5 rounded-xl bg-[#f59e0b] text-[#0e0d0b] shrink-0 mt-0.5">
                       <GraduationCap className="w-5 h-5" />
                     </div>
@@ -1224,7 +1224,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                         </h3>
                         <Check className="w-4 h-4 text-[#f59e0b]" />
                       </div>
-                      <p className="text-xs text-[#a39e94] leading-relaxed mt-1">
+                      <p className="text-xs text-[#a39e94] leading-relaxed mt-1 phone-land:hidden">
                         Hosting this classroom with interactive STEM whiteboard, geometric tools (ruler & compass), and live participant moderation.
                       </p>
                     </div>
@@ -1244,7 +1244,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                         </h3>
                         <Check className="w-4 h-4 text-emerald-400" />
                       </div>
-                      <p className="text-xs text-[#a39e94] leading-relaxed mt-1">
+                      <p className="text-xs text-[#a39e94] leading-relaxed mt-1 phone-land:hidden">
                         Joining live classroom with real-time STEM whiteboard, raise hand, live polls, and interactive audio/video.
                       </p>
                     </div>

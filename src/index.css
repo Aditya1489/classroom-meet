@@ -71,6 +71,16 @@ body {
   overflow-x: hidden;
 }
 
+/* Scroll areas that must not draw a bar (chip rows, tool rows, the class's landscape side panel).
+   Used as `no-scrollbar` in several components; they still scroll by touch, wheel or keyboard. */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Custom scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

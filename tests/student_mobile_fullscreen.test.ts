@@ -250,7 +250,9 @@ test("Student Mobile Fullscreen & Horizontal Screen Suite", async (t) => {
 
     // Vertical division inside 25% sidebar (top video tile + tools & controls)
     assert.ok(
-      meetingCode.includes("h-[38%]") || meetingCode.includes("h-[49%]"),
+      // The tile takes the height the controls leave on the main menu (so "Leave" always fits a short
+      // screen) and a fixed share while chat / the people list is open.
+      meetingCode.includes('sideMenuOpen ? "flex-1 min-h-[85px] max-h-[50%]" : "h-[32%] min-h-[85px] shrink-0"'),
       "Must provide dedicated top video tile in sidebar"
     );
 
@@ -351,7 +353,11 @@ test("Student Mobile Fullscreen & Horizontal Screen Suite", async (t) => {
     // Whiteboard hides top header on mobile landscape split
     assert.ok(whiteboardCode.includes("hideTopBar?: boolean;"), "Whiteboard must accept hideTopBar prop");
     assert.ok(whiteboardCode.includes("!hideTopBar &&"), "Top header must be conditionally hidden when hideTopBar is true");
-    assert.ok(meetingCode.includes("hideTopBar={isMobileLandscapeSplit}"), "MeetingRoom must pass hideTopBar to Whiteboard in split mode");
+    // The bar is hidden only for people who are watching; whoever may draw keeps their tools.
+    assert.ok(
+      meetingCode.includes("hideTopBar={isMobileLandscapeSplit && !iCanDrawOnBoard}"),
+      "MeetingRoom must pass hideTopBar to Whiteboard in split mode (for viewers only)"
+    );
 
     // Whiteboard action callbacks (ZoomToFit, ExportPdf) exposed to sidebar
     assert.ok(whiteboardCode.includes("onRegisterActions?:"), "Whiteboard must expose onRegisterActions prop");

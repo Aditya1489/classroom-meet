@@ -92,5 +92,14 @@ export default {
       }
     },
   },
-  plugins: [],
+  plugins: [
+    // Two extra variants for short screens. They are added as plain variants and NOT under
+    // `theme.screens`: an object entry there switches off every `max-sm:` / `min-*:` class in the app.
+    function ({ addVariant }) {
+      // A phone held sideways: wide but short. Used by the lobby and the class's landscape side panel.
+      addVariant("phone-land", "@media (orientation: landscape) and (max-height: 500px)");
+      // A sideways phone with the browser's address bar still showing.
+      addVariant("very-short", "@media (max-height: 350px)");
+    },
+  ],
 }

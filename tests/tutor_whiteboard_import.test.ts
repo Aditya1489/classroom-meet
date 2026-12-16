@@ -120,8 +120,11 @@ test("Tutor Whiteboard File Importer Suite (PDF, PPTX, PNG)", async (t) => {
       "MeetingRoom mobile sidebar must register and invoke importFile for tutor"
     );
     assert.ok(
-      meetingCode.includes("isHost ? \"grid-cols-4\" : \"grid-cols-3\""),
-      "Mobile sidebar must dynamically allocate 4th column for Tutor Import"
+      // The quick tools are a 2 x 2 grid of named buttons (one icon row on a very short screen);
+      // Import is the tutor's, and only while the board is open.
+      meetingCode.includes("{isHost && boardShownInSplit && (") &&
+        meetingCode.includes('className="grid grid-cols-2 very-short:grid-cols-4 gap-1 py-0.5 shrink-0"'),
+      "Mobile sidebar must give the Tutor an Import button in the quick tools grid"
     );
   });
 

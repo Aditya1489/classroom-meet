@@ -97,6 +97,7 @@ import {
 } from "../../services/youtubeService";
 import { toast } from "sonner";
 import { chatLockNotice } from "./chatLockNotice";
+import { layoutAfterWhiteboardState } from "./layoutSync";
 
 interface MeetingRoomProps {
   meetingCode: string;
@@ -584,6 +585,13 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
   const [letStudentsDraw, setLetStudentsDraw] = useState(false);
   // Per-student drawing: this student's own permission, and (tutor) the students allowed one by one.
   const [myDrawAllowed, setMyDrawAllowed] = useState(false);
+  // Landscape side panel "Ask to draw": wait a little before allowing another request.
+  const [drawAskSent, setDrawAskSent] = useState(false);
+  useEffect(() => {
+    if (!drawAskSent) return;
+    const t = window.setTimeout(() => setDrawAskSent(false), 15000);
+    return () => window.clearTimeout(t);
+  }, [drawAskSent]);
   const [drawAllowedPeers, setDrawAllowedPeers] = useState<{ id: string; name: string }[]>([]);
 
   // Active Room-Wide Whiteboard & Slide Persistence (Preserved across view toggles until host ends meeting)
@@ -1432,7 +1440,9 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
         if (!isHostRef.current) {
           const shouldOpen = Boolean(ctrl.isOpen);
           setShowWhiteboard(shouldOpen);
-          setLayoutMode(shouldOpen ? "whiteboard" : "grid");
+          // "Closed" is re-sent on every change of the people list: it must not pull a student
+          // out of a screen share they are watching.
+          setLayoutMode((prev) => layoutAfterWhiteboardState(prev, shouldOpen));
         }
       } else if (ctrl.controlAction === "SCREENSHARE_STATE") {
         const ctrlRoom = (ctrl.roomCode || "").toLowerCase().trim();
@@ -2647,6 +2657,17 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
   // Activated strictly on mobile devices in horizontal orientation when Whiteboard or Screen Share is active
   const isMobileLandscape = isMobile && isLandscape;
   const isMobileLandscapeSplit = isMobileLandscape && (showWhiteboard || layoutMode === "whiteboard" || (layoutMode === "screenshare" && isAnyoneScreenSharing));
+  // In the landscape split the board's own tool bar is hidden to leave room for the board - but only
+  // for people who are watching. Whoever may draw (tutor, pen device, allowed student) keeps it.
+  const boardShownInSplit = showWhiteboard || layoutMode === "whiteboard";
+  const iCanDrawOnBoard = isHost || isPenDevice || letStudentsDraw || myDrawAllowed;
+  // Side panel of the landscape split: on its main menu the picture takes whatever height the
+  // controls leave (so "Leave" is never pushed off a short screen); with chat or the people list
+  // open, the picture keeps a fixed share and the list takes the rest.
+  const sideMenuOpen = mobileSidebarTab !== "chat" && mobileSidebarTab !== "participants";
+  useEffect(() => {
+    if (iCanDrawOnBoard) setDrawAskSent(false);
+  }, [iCanDrawOnBoard]);
 
   // Tutor / Presenter Peer & Floating PiP Media Resolution
   const tutorPeer = allParticipants.find((p) => (p.role === "host" || p.role === "tutor") && p.id !== myUserId)
@@ -3309,7 +3330,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                     isMobile={isMobile}
                     onToggleFullscreen={toggleFullscreen}
                     isFullscreen={isFullscreen}
-                    hideTopBar={isMobileLandscapeSplit}
+                    hideTopBar={isMobileLandscapeSplit && !iCanDrawOnBoard}
                     onRegisterActions={(actions) => {
                       whiteboardActionsRef.current = actions;
                     }}
@@ -3328,7 +3349,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
               {!isFocusMode && (
                 <aside className="w-[25%] min-w-[140px] max-w-[280px] h-full flex flex-col justify-between bg-[#121215]/95 backdrop-blur-md border border-white/10 rounded-xl p-1 sm:p-1.5 z-20 shadow-2xl overflow-hidden shrink-0 gap-1">
                   {/* 1. TOP VIDEO TILE: ACTIVE PARTICIPANT / TUTOR CAMERA */}
-                  <div className="h-[38%] min-h-[85px] w-full rounded-lg overflow-hidden bg-zinc-900 border border-white/10 shadow-lg relative flex items-center justify-center shrink-0">
+                  <div className={`${sideMenuOpen ? "flex-1 min-h-[85px] max-h-[50%]" : "h-[32%] min-h-[85px] shrink-0"} w-full rounded-lg overflow-hidden bg-zinc-900 border border-white/10 shadow-lg relative flex items-center justify-center`}>
                     {mobilePipTrack ? (
                       <VideoTrackPlayer
                         track={mobilePipTrack}
@@ -3340,18 +3361,18 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                         <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-full bg-amber-500/20 text-amber-400 flex items-center justify-center font-bold text-xs border border-amber-500/30">
                           {(mobilePipName || "T").charAt(0).toUpperCase()}
                         </div>
-                        <span className="text-[8px] text-zinc-400 font-medium">Camera Off</span>
+                        <span className="text-[10px] text-zinc-400 font-medium">Camera Off</span>
                       </div>
                     )}
 
                     {/* Active Speaker Info Pill */}
-                    <div className="absolute bottom-1 left-1 right-1 bg-black/80 backdrop-blur-sm px-1.5 py-0.5 rounded text-[8px] font-bold text-white flex items-center justify-between">
+                    <div className="absolute bottom-1 left-1 right-1 bg-black/80 backdrop-blur-sm px-1.5 py-0.5 rounded text-[10px] font-bold text-white flex items-center justify-between">
                       <div className="flex items-center gap-1 min-w-0">
                         <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${mobilePipTrack ? "bg-emerald-400" : "bg-zinc-500"}`} />
                         <span className="truncate">{mobilePipName}</span>
                       </div>
                       {mobileIsTutorSelected ? (
-                        <span className="text-[7px] text-amber-400 font-mono">TUTOR</span>
+                        <span className="text-[10px] text-amber-400 font-mono">TUTOR</span>
                       ) : (
                         <Radio className="w-2.5 h-2.5 text-emerald-400 animate-pulse shrink-0" />
                       )}
@@ -3363,7 +3384,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                     {/* Tutor Pill (Always Pinned First, Sticky) */}
                     <button
                       onClick={() => setSelectedCameraPeerId(null)}
-                      className={`px-1.5 py-0.5 rounded text-[8px] sm:text-[9px] font-bold border transition shrink-0 flex items-center gap-1 cursor-pointer sticky left-0 z-10 ${
+                      className={`px-2 min-h-7 rounded-md text-[10px] sm:text-[11px] font-bold border transition shrink-0 flex items-center gap-1 cursor-pointer sticky left-0 z-10 ${
                         mobileIsTutorSelected
                           ? "bg-amber-500/25 text-amber-300 border-amber-400/60 shadow-sm"
                           : "bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border-white/10"
@@ -3380,7 +3401,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                         <button
                           key={p.id}
                           onClick={() => setSelectedCameraPeerId(p.id)}
-                          className={`px-1.5 py-0.5 rounded text-[8px] sm:text-[9px] font-medium border transition shrink-0 flex items-center gap-0.5 cursor-pointer ${
+                          className={`px-2 min-h-7 rounded-md text-[10px] sm:text-[11px] font-medium border transition shrink-0 flex items-center gap-0.5 cursor-pointer ${
                             isSel
                               ? "bg-emerald-500/25 text-emerald-300 border-emerald-400/60 font-bold"
                               : "bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 border-white/10"
@@ -3396,7 +3417,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                     {/* Custom Selected Peer (from directory) */}
                     {customSelectedPeer && (
                       <button
-                        className="px-1.5 py-0.5 rounded text-[8px] sm:text-[9px] font-bold bg-amber-500/25 text-amber-300 border border-amber-400/60 shrink-0 flex items-center gap-0.5"
+                        className="px-2 min-h-7 rounded-md text-[10px] sm:text-[11px] font-bold bg-amber-500/25 text-amber-300 border border-amber-400/60 shrink-0 flex items-center gap-0.5"
                       >
                         <span className="truncate max-w-[48px]">{customSelectedPeer.name.split(" ")[0]}</span>
                       </button>
@@ -3405,7 +3426,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                     {/* Directory Button (Opens 100-student directory) */}
                     <button
                       onClick={() => setMobileSidebarTab(mobileSidebarTab === "participants" ? "controls" : "participants")}
-                      className={`px-1.5 py-0.5 rounded text-[8px] sm:text-[9px] font-semibold border transition shrink-0 flex items-center gap-0.5 ml-auto cursor-pointer ${
+                      className={`px-2 min-h-7 rounded-md text-[10px] sm:text-[11px] font-semibold border transition shrink-0 flex items-center gap-0.5 ml-auto cursor-pointer ${
                         mobileSidebarTab === "participants"
                           ? "bg-blue-500/25 text-blue-300 border-blue-400/60 font-bold"
                           : "bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 border-white/10"
@@ -3419,7 +3440,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                   </div>
 
                   {/* 3. LOWER SECTION: INLINE CHAT, INLINE DIRECTORY, OR MAIN CONTROLS MENU */}
-                  <div className="flex-1 min-h-0 w-full flex flex-col justify-between pt-0.5">
+                  <div className={`${sideMenuOpen ? "shrink" : "flex-1"} min-h-0 w-full flex flex-col justify-between pt-0.5 overflow-y-auto overflow-x-hidden no-scrollbar`}>
                     {mobileSidebarTab === "chat" ? (
                       /* ── INLINE COMPACT CHAT VIEW ── */
                       <div className="h-full w-full flex flex-col min-h-0 justify-between">
@@ -3427,25 +3448,25 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                         <div className="flex items-center justify-between pb-1 shrink-0 border-b border-white/10">
                           <button
                             onClick={() => setMobileSidebarTab("controls")}
-                            className="flex items-center gap-0.5 text-[9px] font-bold text-amber-400 hover:text-amber-300 px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/10 border border-white/10 transition cursor-pointer"
+                            className="flex items-center gap-0.5 text-[11px] font-bold text-amber-400 hover:text-amber-300 px-2 min-h-7 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 transition cursor-pointer"
                             title="Back to Controls Menu"
                           >
                             <ChevronLeft className="w-3 h-3" />
                             <span>Back</span>
                           </button>
-                          <div className="flex items-center gap-1 text-[9px] font-semibold text-zinc-300">
+                          <div className="flex items-center gap-1 text-[11px] font-semibold text-zinc-300">
                             <MessageSquare className="w-3 h-3 text-blue-400" />
                             <span>Chat</span>
-                            <span className="text-zinc-500 text-[8px]">({chatMessages.length})</span>
+                            <span className="text-zinc-500 text-[10px]">({chatMessages.length})</span>
                           </div>
                         </div>
 
                         {/* Message Feed (Capped to last 150 for 100-student room performance) */}
                         <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 py-1 px-0.5 select-text">
                           {chatMessages.length === 0 ? (
-                            <div className="h-full flex flex-col items-center justify-center text-center p-2 text-zinc-500 text-[9px]">
+                            <div className="h-full flex flex-col items-center justify-center text-center p-2 text-zinc-500 text-[11px]">
                               <span>No messages yet.</span>
-                              <span className="text-[8px] text-zinc-600">Ask a question below!</span>
+                              <span className="text-[10px] text-zinc-600">Ask a question below!</span>
                             </div>
                           ) : (
                             chatMessages.slice(-150).map((msg) => {
@@ -3453,11 +3474,11 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                               return (
                                 <div
                                   key={msg.id || msg.clientMessageId}
-                                  className={`flex flex-col text-[9px] leading-tight ${
+                                  className={`flex flex-col text-[11px] leading-tight ${
                                     isMe ? "items-end" : "items-start"
                                   }`}
                                 >
-                                  <div className="flex items-center gap-1 text-[7px] text-zinc-400 mb-0.5 px-0.5">
+                                  <div className="flex items-center gap-1 text-[10px] text-zinc-400 mb-0.5 px-0.5">
                                     <span className={`font-semibold ${msg.isHost ? "text-amber-400" : isMe ? "text-emerald-400" : "text-zinc-300"}`}>
                                       {msg.senderName}
                                       {msg.isHost && " (Tutor)"}
@@ -3500,12 +3521,12 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                             onChange={(e) => setMobileChatText(e.target.value)}
                             disabled={isChatLocked && !isHost}
                             placeholder={isChatLocked && !isHost ? "Chat locked" : "Message..."}
-                            className="flex-1 min-w-0 bg-zinc-900 border border-white/10 focus:border-amber-400 text-white placeholder-zinc-500 text-[9px] px-2 py-1 rounded-md focus:outline-none transition"
+                            className="flex-1 min-w-0 bg-zinc-900 border border-white/10 focus:border-amber-400 text-white placeholder-zinc-500 text-[11px] px-2 py-1 rounded-md focus:outline-none transition"
                           />
                           <button
                             type="submit"
                             disabled={!mobileChatText.trim() || (isChatLocked && !isHost)}
-                            className="w-7 h-7 bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-bold rounded-md flex items-center justify-center shrink-0 transition cursor-pointer"
+                            className="w-8 h-8 bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-bold rounded-md flex items-center justify-center shrink-0 transition cursor-pointer"
                             title="Send Message"
                           >
                             <Send className="w-3 h-3" />
@@ -3519,13 +3540,13 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                         <div className="flex items-center justify-between pb-1 shrink-0 border-b border-white/10">
                           <button
                             onClick={() => setMobileSidebarTab("controls")}
-                            className="flex items-center gap-0.5 text-[9px] font-bold text-amber-400 hover:text-amber-300 px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/10 border border-white/10 transition cursor-pointer"
+                            className="flex items-center gap-0.5 text-[11px] font-bold text-amber-400 hover:text-amber-300 px-2 min-h-7 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 transition cursor-pointer"
                             title="Back to Controls"
                           >
                             <ChevronLeft className="w-3 h-3" />
                             <span>Back</span>
                           </button>
-                          <div className="flex items-center gap-1 text-[9px] font-semibold text-zinc-300">
+                          <div className="flex items-center gap-1 text-[11px] font-semibold text-zinc-300">
                             <Users className="w-3 h-3 text-emerald-400" />
                             <span>Students ({allParticipants.length})</span>
                           </div>
@@ -3539,7 +3560,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                             value={participantSearch}
                             onChange={(e) => setParticipantSearch(e.target.value)}
                             placeholder={`Search ${allParticipants.length} students...`}
-                            className="w-full bg-zinc-900 border border-white/10 focus:border-amber-400 text-white placeholder-zinc-500 text-[8px] sm:text-[9px] pl-5 pr-5 py-1 rounded-md focus:outline-none transition"
+                            className="w-full bg-zinc-900 border border-white/10 focus:border-amber-400 text-white placeholder-zinc-500 text-[10px] sm:text-[11px] pl-5 pr-5 py-1 rounded-md focus:outline-none transition"
                           />
                           {participantSearch && (
                             <button
@@ -3552,10 +3573,10 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                         </div>
 
                         {/* Filter Tabs */}
-                        <div className="flex items-center gap-1 pb-1 shrink-0 text-[8px]">
+                        <div className="flex items-center gap-1 pb-1 shrink-0 text-[10px]">
                           <button
                             onClick={() => setParticipantFilter("all")}
-                            className={`px-1.5 py-0.5 rounded-full border transition cursor-pointer ${
+                            className={`px-2 min-h-7 rounded-full border transition cursor-pointer ${
                               participantFilter === "all"
                                 ? "bg-amber-500/20 text-amber-300 border-amber-500/40 font-bold"
                                 : "bg-zinc-900 text-zinc-400 border-white/5 hover:text-zinc-200"
@@ -3565,7 +3586,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                           </button>
                           <button
                             onClick={() => setParticipantFilter("cameras")}
-                            className={`px-1.5 py-0.5 rounded-full border transition cursor-pointer flex items-center gap-0.5 ${
+                            className={`px-2 min-h-7 rounded-full border transition cursor-pointer flex items-center gap-0.5 ${
                               participantFilter === "cameras"
                                 ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40 font-bold"
                                 : "bg-zinc-900 text-zinc-400 border-white/5 hover:text-zinc-200"
@@ -3575,7 +3596,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                           </button>
                           <button
                             onClick={() => setParticipantFilter("hands")}
-                            className={`px-1.5 py-0.5 rounded-full border transition cursor-pointer flex items-center gap-0.5 ${
+                            className={`px-2 min-h-7 rounded-full border transition cursor-pointer flex items-center gap-0.5 ${
                               participantFilter === "hands"
                                 ? "bg-amber-500/20 text-amber-300 border-amber-500/40 font-bold"
                                 : "bg-zinc-900 text-zinc-400 border-white/5 hover:text-zinc-200"
@@ -3588,7 +3609,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                         {/* Scrollable Students List */}
                         <div className="flex-1 min-h-0 overflow-y-auto space-y-1 py-0.5 px-0.5">
                           {filteredStudents.length === 0 ? (
-                            <div className="h-full flex flex-col items-center justify-center text-center p-2 text-zinc-500 text-[8px]">
+                            <div className="h-full flex flex-col items-center justify-center text-center p-2 text-zinc-500 text-[10px]">
                               <span>No students found.</span>
                             </div>
                           ) : (
@@ -3603,7 +3624,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                                     setMobileSidebarTab("controls");
                                     toast.info(`Viewing ${p.name}'s camera`, { id: "switch-cam" });
                                   }}
-                                  className={`w-full flex items-center justify-between p-1 rounded-lg border transition cursor-pointer text-[9px] ${
+                                  className={`w-full flex items-center justify-between p-1 rounded-lg border transition cursor-pointer text-[11px] ${
                                     isCurrent
                                       ? "bg-amber-500/15 border-amber-500/40 text-amber-200 font-semibold"
                                       : "bg-zinc-900/80 hover:bg-zinc-800 border-white/5 text-zinc-300"
@@ -3611,7 +3632,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                                   title="Tap to view camera in top box"
                                 >
                                   <div className="flex items-center gap-1.5 min-w-0">
-                                    <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[8px] font-bold shrink-0 ${
+                                    <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${
                                       isP ? "bg-amber-500/20 text-amber-300 border border-amber-400/30" : "bg-zinc-800 text-zinc-300"
                                     }`}>
                                       {isP ? "👑" : p.name.charAt(0).toUpperCase()}
@@ -3619,10 +3640,10 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                                     <div className="flex flex-col min-w-0">
                                       <div className="flex items-center gap-1">
                                         <span className="truncate max-w-[70px]">{p.name}</span>
-                                        {p.id === myUserId && <span className="text-[7px] text-zinc-500">(You)</span>}
-                                        {isP && <span className="text-[7px] text-amber-400 font-mono">TUTOR</span>}
+                                        {p.id === myUserId && <span className="text-[10px] text-zinc-500">(You)</span>}
+                                        {isP && <span className="text-[10px] text-amber-400 font-mono">TUTOR</span>}
                                       </div>
-                                      <span className="text-[7px] text-zinc-500">
+                                      <span className="text-[10px] text-zinc-500">
                                         {p.videoTrack ? "Camera on" : "Audio only"}
                                       </span>
                                     </div>
@@ -3646,49 +3667,74 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                       /* ── MAIN MENU: WHITEBOARD TOOLS, 2x2 CONTROLS & STATUS/LEAVE ── */
                       <>
                         {/* Whiteboard Quick Tools Row (Import for Tutor, Fit, Notes PDF, Fullscreen) - SHOWN ONLY IN MAIN MENU */}
-                        <div className={`grid ${isHost ? "grid-cols-4" : "grid-cols-3"} gap-1 py-0.5 shrink-0`}>
-                          {isHost && (
+                        <div className="grid grid-cols-2 very-short:grid-cols-4 gap-1 py-0.5 shrink-0">
+                          {isHost && boardShownInSplit && (
                             <button
                               onClick={() => whiteboardActionsRef.current?.importFile?.()}
                               title="Import PDF, PPTX or Image"
-                              className="h-6 px-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-400/40 flex items-center justify-center gap-0.5 text-[8px] sm:text-[9px] font-semibold transition active:scale-95 cursor-pointer"
+                              aria-label="Import PDF, PPTX or Image"
+                              className="h-8 very-short:h-7 px-1.5 rounded-md border flex items-center justify-center gap-1 text-[10px] sm:text-[11px] font-semibold transition active:scale-95 cursor-pointer bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-400/40"
                             >
-                              <FileUp className="w-2.5 h-2.5 text-amber-400 shrink-0" />
-                              <span className="truncate">Import</span>
+                              <FileUp className="w-3 h-3 text-amber-400 shrink-0" />
+                              <span className="very-short:hidden">Import</span>
                             </button>
                           )}
-                          <button
-                            onClick={() => whiteboardActionsRef.current?.zoomToFit()}
-                            title="Fit Drawings to Screen"
-                            className="h-6 px-1 rounded-md bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 border border-white/10 flex items-center justify-center gap-1 text-[8px] sm:text-[9px] font-semibold transition active:scale-95 cursor-pointer"
-                          >
-                            <ZoomIn className="w-2.5 h-2.5 text-amber-400 shrink-0" />
-                            <span>Fit</span>
-                          </button>
-                          <button
-                            onClick={() => whiteboardActionsRef.current?.exportPdf()}
-                            title="Download Classroom Notes as PDF"
-                            className="h-6 px-1 rounded-md bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 border border-white/10 flex items-center justify-center gap-1 text-[8px] sm:text-[9px] font-semibold transition active:scale-95 cursor-pointer"
-                          >
-                            <Download className="w-2.5 h-2.5 text-amber-400 shrink-0" />
-                            <span className="truncate">{isHost ? "Notes" : "Notes PDF"}</span>
-                          </button>
+                          {boardShownInSplit && (
+                            <>
+                              <button
+                                onClick={() => whiteboardActionsRef.current?.zoomToFit()}
+                                title="Fit Drawings to Screen"
+                                aria-label="Fit Drawings to Screen"
+                                className="h-8 very-short:h-7 px-1.5 rounded-md border flex items-center justify-center gap-1 text-[10px] sm:text-[11px] font-semibold transition active:scale-95 cursor-pointer bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 border-white/10"
+                              >
+                                <ZoomIn className="w-3 h-3 text-amber-400 shrink-0" />
+                                <span className="very-short:hidden">Fit</span>
+                              </button>
+                              <button
+                                onClick={() => whiteboardActionsRef.current?.exportPdf()}
+                                title="Download Classroom Notes as PDF"
+                                aria-label="Download Classroom Notes as PDF"
+                                className="h-8 very-short:h-7 px-1.5 rounded-md border flex items-center justify-center gap-1 text-[10px] sm:text-[11px] font-semibold transition active:scale-95 cursor-pointer bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 border-white/10"
+                              >
+                                <Download className="w-3 h-3 text-amber-400 shrink-0" />
+                                <span className="very-short:hidden">Notes</span>
+                              </button>
+                            </>
+                          )}
                           <button
                             onClick={toggleFullscreen}
                             title={isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen (Hide Browser Bar)"}
-                            className={`h-6 px-1 rounded-md border flex items-center justify-center gap-1 text-[8px] sm:text-[9px] font-semibold transition active:scale-95 cursor-pointer ${
+                            aria-label={isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen"}
+                            className={`h-8 very-short:h-7 px-1.5 rounded-md border flex items-center justify-center gap-1 text-[10px] sm:text-[11px] font-semibold transition active:scale-95 cursor-pointer ${
                               isFullscreen
                                 ? "bg-amber-500/20 text-amber-300 border-amber-400/50"
                                 : "bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 border-white/10"
-                            }`}
+                            } ${boardShownInSplit && (isHost || !iCanDrawOnBoard) ? "" : "col-span-2"}`}
                           >
                             {isFullscreen ? (
-                              <Minimize2 className="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                              <Minimize2 className="w-3 h-3 text-amber-400 shrink-0" />
                             ) : (
-                              <Maximize2 className="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                              <Maximize2 className="w-3 h-3 text-amber-400 shrink-0" />
                             )}
-                            <span>{isFullscreen ? "Exit" : "Full"}</span>
+                            <span className="very-short:hidden">{isFullscreen ? "Exit" : "Full"}</span>
                           </button>
+                          {boardShownInSplit && !iCanDrawOnBoard && (
+                            <button
+                              type="button"
+                              disabled={drawAskSent}
+                              onClick={() => {
+                                engineRef.current?.requestDrawing();
+                                setDrawAskSent(true);
+                                toast.info("Asked the tutor. You can draw once they allow it.", { id: "draw-request" });
+                              }}
+                              title="Ask the tutor to let you draw"
+                              aria-label="Ask to draw"
+                              className="h-8 very-short:h-7 px-1.5 rounded-md border flex items-center justify-center gap-1 text-[10px] sm:text-[11px] font-semibold transition active:scale-95 cursor-pointer bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-400/40 disabled:opacity-60"
+                            >
+                              <span aria-hidden="true">{drawAskSent ? "✓" : "✋"}</span>
+                              <span className="very-short:hidden">{drawAskSent ? "Sent" : "Ask"}</span>
+                            </button>
+                          )}
                         </div>
 
                         {/* 2x2 Circular Buttons Grid */}
@@ -3761,7 +3807,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                           >
                             <MessageSquare className="w-4 h-4 text-blue-400" />
                             {unreadChatCount > 0 && (
-                              <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[8px] font-bold px-1.5 py-0.2 rounded-full border border-black animate-pulse">
+                              <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] font-bold px-1.5 py-0.2 rounded-full border border-black animate-pulse">
                                 {unreadChatCount}
                               </span>
                             )}
@@ -3770,16 +3816,16 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
 
                         {/* Bottom Status & Leave Button Row */}
                         <div className="flex items-center justify-between gap-1 w-full pt-1 border-t border-white/10 shrink-0">
-                          <div className="flex items-center gap-1 text-[8px] font-mono text-zinc-400">
-                            <span className="truncate max-w-[60px] font-semibold">{meetingCode}</span>
-                            <span>•</span>
-                            <span className="text-emerald-400">{formatDuration(elapsedSeconds)}</span>
+                          <div className="flex items-center gap-1 min-w-0 flex-1 text-[10px] font-mono text-zinc-400">
+                            <span className="truncate min-w-0 font-semibold">{meetingCode}</span>
+                            <span className="shrink-0">•</span>
+                            <span className="text-emerald-400 shrink-0">{formatDuration(elapsedSeconds)}</span>
                           </div>
                           <button
                             onClick={handleLeaveMeeting}
-                            className="h-6 px-2.5 rounded-md bg-red-600 hover:bg-red-700 text-white font-bold text-[9px] sm:text-[10px] flex items-center gap-1 shadow-md shadow-red-600/30 transition cursor-pointer"
+                            className="h-8 very-short:h-7 px-2.5 shrink-0 rounded-md bg-red-600 hover:bg-red-700 text-white font-bold text-[11px] flex items-center gap-1 shadow-md shadow-red-600/30 transition cursor-pointer"
                           >
-                            <LogOut className="w-2.5 h-2.5" />
+                            <LogOut className="w-3 h-3" />
                             <span>Leave</span>
                           </button>
                         </div>
