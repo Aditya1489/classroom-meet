@@ -4,6 +4,7 @@ import {
   ConnectedChannelInfo,
 } from "../utils/youtubeUtils";
 import { toast } from "sonner";
+import { createChunkSender, createStatusGate, feedSilence, postLiveChunk, readStartAnswer, readStreamStats } from "./liveChunkRelay";
 
 export interface LiveStreamSession {
   broadcastId: string;
@@ -23,6 +24,7 @@ export class LiveAudioMixer {
   private ctx: AudioContext | null = null;
   private dest: MediaStreamAudioDestinationNode | null = null;
   private sources: Map<MediaStreamTrack, { source: MediaStreamAudioSourceNode; gain: GainNode }> = new Map();
+  private stopSilence: () => void = () => {};
 
   constructor() {
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
@@ -30,6 +32,8 @@ export class LiveAudioMixer {
       try {
         this.ctx = new AudioCtx();
         this.dest = this.ctx.createMediaStreamDestination();
+        // Without this a muted tutor's stream never starts (see feedSilence).
+        this.stopSilence = feedSilence(this.ctx as AudioContext, this.dest);
       } catch (e) {
         console.warn("[LiveAudioMixer] Failed to initialize AudioContext:", e);
       }
@@ -97,6 +101,8 @@ export class LiveAudioMixer {
       } catch {}
     }
     this.sources.clear();
+    this.stopSilence();
+    this.stopSilence = () => {};
     if (this.ctx) {
       try {
         this.ctx.close();
@@ -113,7 +119,7 @@ let activeDisplayStream: MediaStream | null = null;
 let activeMixer: LiveAudioMixer | null = null;
 let activeSession: LiveStreamSession | null = null;
 let activeMeetingCode = "";
-let activeEmitSignal: ((event: string, payload: any) => void) | null = null;
+let activeEmitSignal: ((event: string, payload: any, ack?: (res: any) => void) => void) | null = null;
 let unsubscribeStatusSignal: (() => void) | null = null;
 let hasReachedActiveState = false;
 let isStopping = false;
@@ -121,16 +127,13 @@ let isStopping = false;
 // Auto-recovery attempt tracking (B5: max 3 attempts within 2 minutes)
 const recoveryAttempts: number[] = [];
 
-// Chunk transmission queue with sequence numbers (B2)
-interface QueuedChunk {
-  seq: number;
-  data: Uint8Array;
-}
-const chunkQueue: QueuedChunk[] = [];
+// Sequence numbers of the recorded pieces (B2)
 let currentSeq = 0;
-let activeToken = "";
-let isTransmitting = false;
-let finalChunkDrainResolve: (() => void) | null = null;
+// Goes up when a stream is started and when it is stopped, so that work begun for an earlier stream (a
+// reconnect, a start that is still waiting for the server) can tell that it is no longer wanted.
+let streamEpoch = 0;
+// Which of the server's status messages are about the stream this browser asked for.
+const statusGate = createStatusGate();
 
 function getHttpServerUrl(wsUrl?: string): string {
   const url = wsUrl || (import.meta as any).env?.VITE_MEDIASOUP_SERVER_URL || "";
@@ -143,7 +146,6 @@ function getHttpServerUrl(wsUrl?: string): string {
 export interface StartYouTubeLiveOptions {
   meetingCode: string;
   title: string;
-  token?: string; // Authenticated tutor token for HTTP relay
   localAudioTrack: MediaStreamTrack | null;
   remoteAudioTracks?: MediaStreamTrack[];
   emitSignal?: (event: string, payload: any, ack?: (res: any) => void) => void;
@@ -157,96 +159,67 @@ export interface StartYouTubeLiveOptions {
 let currentOptions: StartYouTubeLiveOptions | null = null;
 
 /**
- * Transmits queued chunks sequentially with backoff retries (B2).
+ * Sends the recorded pieces to the relay, in order, with the key of the stream they were recorded for
+ * (B2). The key comes from the media server's answer to "start the stream"; it is not a login token
+ * and is worth nothing once the stream has ended.
  */
-async function processChunkQueue(): Promise<void> {
-  if (isTransmitting) return;
-  isTransmitting = true;
+const sender = createChunkSender({
+  post: (stream, seq, body, signal) =>
+    postLiveChunk(stream.serverUrl, stream.classId, seq, stream.key, body as BodyInit, fetch, signal),
+  onNoStream: () => {
+    // A4/B5: NO_SESSION 409 response
+    console.warn("[YouTubeService] Received 409 NO_SESSION from server. Triggering auto-recovery (B5)...");
+    void triggerAutoRecovery();
+  },
+  onGiveUp: () => {
+    console.error("[YouTubeService] Failed to send chunk after 3 attempts. Stopping stream to prevent corruption.");
+    handleFatalError("Network transmission error: Failed to send media chunk to server after 3 attempts.");
+  },
+  onFailedTry: (attempt, tries, status) => {
+    console.warn(`[YouTubeService] Chunk send failed (${status ? `HTTP ${status}` : "network error"}). Attempt ${attempt}/${tries}`);
+  },
+});
 
-  const rawUrl = (import.meta as any).env?.VITE_MEDIASOUP_SERVER_URL;
-  if (!rawUrl) {
-    console.error("[YouTubeService] Server not configured: VITE_MEDIASOUP_SERVER_URL is missing.");
-    currentOptions?.onError?.("Server not configured: VITE_MEDIASOUP_SERVER_URL is missing.");
-    isTransmitting = false;
-    return;
-  }
+/** Points the sender at the stream that was just started (or started again). */
+function beginSending(streamKey: string): void {
+  sender.begin({ serverUrl: getHttpServerUrl(), classId: activeMeetingCode, key: streamKey });
+}
 
-  const rtmpServerUrl = getHttpServerUrl(rawUrl);
-
-  try {
-    while (chunkQueue.length > 0 && !isStopping) {
-      const item = chunkQueue[0];
-      const chunk = item.data;
-      const chunkPayload =
-        chunk.byteOffset === 0 && chunk.byteLength === chunk.buffer.byteLength
-          ? chunk
-          : chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
-
-      let success = false;
-      let attempt = 0;
-      let isNoSession = false;
-
-      while (attempt < 3 && !success && !isStopping) {
-        attempt++;
-        try {
-          const headers: Record<string, string> = {
-            "Content-Type": "application/octet-stream",
-            "x-seq": String(item.seq),
-          };
-          if (activeToken) {
-            headers["Authorization"] = `Bearer ${activeToken}`;
-          }
-
-          // In-order single transmission path with sequence numbers & verified token
-          const res = await fetch(`${rtmpServerUrl}/rtmp-chunk?classId=${encodeURIComponent(activeMeetingCode)}&seq=${item.seq}`, {
-            method: "POST",
-            headers,
-            body: chunkPayload as BodyInit,
-          });
-
-          if (res.ok) {
-            success = true;
-          } else if (res.status === 409) {
-            // A4/B5: NO_SESSION 409 response
-            isNoSession = true;
-            break;
-          } else {
-            console.warn(`[YouTubeService] Chunk send returned HTTP ${res.status}. Attempt ${attempt}/3`);
-            if (attempt < 3) await new Promise((r) => setTimeout(r, 500));
-          }
-        } catch (netErr) {
-          console.warn(`[YouTubeService] Network error sending chunk. Attempt ${attempt}/3:`, netErr);
-          if (attempt < 3) await new Promise((r) => setTimeout(r, 500));
-        }
-      }
-
-      if (isNoSession) {
-        console.warn("[YouTubeService] Received 409 NO_SESSION from server. Triggering auto-recovery (B5)...");
-        triggerAutoRecovery();
-        return;
-      }
-
-      if (success) {
-        chunkQueue.shift();
-      } else {
-        console.error("[YouTubeService] Failed to send chunk after 3 attempts. Stopping stream to prevent corruption.");
-        handleFatalError("Network transmission error: Failed to send media chunk to server after 3 attempts.");
-        return;
-      }
+/**
+ * Asks the media server to start (or start again) the encoder for this class. Resolves with the key of
+ * the new stream, which the relay wants with every recorded piece.
+ */
+function requestLiveStream(
+  emit: ((event: string, payload: any, ack?: (res: any) => void) => void) | null | undefined,
+  classId: string,
+  rtmpUrl: string
+): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    if (!emit) {
+      reject(new Error("Failed to connect encoder: not connected to the class"));
+      return;
     }
-  } finally {
-    isTransmitting = false;
-    if (chunkQueue.length === 0 && finalChunkDrainResolve) {
-      finalChunkDrainResolve();
-      finalChunkDrainResolve = null;
-    }
-  }
+    const timeout = setTimeout(() => {
+      reject(new Error("Failed to connect encoder: no answer from the server after 15s"));
+    }, 15000);
+    // From here until this stream's "ready", the server's status messages are about the stream before.
+    statusGate.asked();
+    emit("startRtmpStream", { classId, rtmpUrl }, (ack?: any) => {
+      clearTimeout(timeout);
+      const answer = readStartAnswer(ack);
+      if ("key" in answer) resolve(answer.key);
+      else reject(new Error(answer.error));
+    });
+  });
 }
 
 /**
  * Triggers stream auto-recovery (B5).
  */
 async function triggerAutoRecovery(): Promise<void> {
+  // The relay's "no stream" can arrive while the stream is being stopped, or after: nothing to start again.
+  if (isStopping || !activeSession) return;
+  const epoch = streamEpoch;
   const now = Date.now();
   // Filter attempts in last 2 minutes
   while (recoveryAttempts.length > 0 && now - recoveryAttempts[0] > 120_000) {
@@ -269,12 +242,12 @@ async function triggerAutoRecovery(): Promise<void> {
       activeRecorder = null;
     }
 
-    // 2. Clear pending queue
-    chunkQueue.length = 0;
+    // 2. (The pieces of the stream that is gone were dropped by the sender.)
 
     // 3. Re-emit startRtmpStream
     const connected = getConnectedYouTubeChannel();
     if (!connected?.streamKey || !activeEmitSignal) {
+      toast.dismiss("yt-stream-reconnect");
       handleFatalError("Channel credentials unavailable during stream recovery.");
       return;
     }
@@ -284,7 +257,8 @@ async function triggerAutoRecovery(): Promise<void> {
     if (key.startsWith("rtmps://a.rtmp.youtube.com:443/live2/")) key = key.replace("rtmps://a.rtmp.youtube.com:443/live2/", "");
     const rtmpUrl = key.startsWith("rtmp://") || key.startsWith("rtmps://") ? key : `rtmps://a.rtmp.youtube.com:443/live2/${key}`;
 
-    activeEmitSignal("startRtmpStream", { classId: activeMeetingCode, rtmpUrl });
+    // The stream that is started again has a new key; the old one is worth nothing now.
+    const keyPromise = requestLiveStream(activeEmitSignal, activeMeetingCode, rtmpUrl);
 
     // 4. Wait for "ready" signal (up to 15s)
     let readyReceived = false;
@@ -300,10 +274,18 @@ async function triggerAutoRecovery(): Promise<void> {
       });
     });
 
-    await readyPromise;
+    const [, newStreamKey] = await Promise.all([readyPromise, keyPromise]);
+
+    // The stream was stopped (or a new one started) while the server was being asked: this
+    // reconnect is not wanted any more. The stop has told the server already.
+    if (epoch !== streamEpoch || isStopping) {
+      toast.dismiss("yt-stream-reconnect");
+      return;
+    }
 
     // 5. Start a NEW MediaRecorder with fresh WebM header
     if (!activeDisplayStream) {
+      toast.dismiss("yt-stream-reconnect");
       handleFatalError("Screen capture track lost during reconnection.");
       return;
     }
@@ -327,18 +309,20 @@ async function triggerAutoRecovery(): Promise<void> {
     });
 
     recorder.ondataavailable = async (e: BlobEvent) => {
+      // A recorder hands over its last piece after it was stopped: that piece belongs to no stream.
+      if (activeRecorder !== recorder) return;
       if (e.data && e.data.size > 0 && !isStopping) {
         try {
           const buf = await e.data.arrayBuffer();
-          const seq = ++currentSeq;
-          chunkQueue.push({ seq, data: new Uint8Array(buf) });
-          processChunkQueue();
+          if (activeRecorder !== recorder || isStopping) return;
+          sender.push(++currentSeq, new Uint8Array(buf));
         } catch (err) {
           console.error("[YouTubeService] Recorder chunk error:", err);
         }
       }
     };
 
+    beginSending(newStreamKey);
     activeRecorder = recorder;
     recorder.start(1000);
 
@@ -346,6 +330,7 @@ async function triggerAutoRecovery(): Promise<void> {
     toast.success("Stream reconnected successfully! 🔴");
   } catch (err: any) {
     toast.dismiss("yt-stream-reconnect");
+    if (epoch !== streamEpoch) return; // stopped meanwhile: not a failure, and not this stream's to stop
     handleFatalError(`Stream reconnection failed: ${err.message}`);
   }
 }
@@ -427,10 +412,9 @@ export async function startYouTubeLiveStreaming(
   isStopping = false;
   hasReachedActiveState = false;
   activeMeetingCode = meetingCode;
-  activeToken = options.token || "";
   currentSeq = 0;
   activeEmitSignal = emitSignal || null;
-  chunkQueue.length = 0;
+  const epoch = ++streamEpoch;
 
   // Handle when tutor clicks browser native "Stop sharing" bar (B7)
   const displayVideoTrack = displayStream.getVideoTracks()[0];
@@ -458,6 +442,12 @@ export async function startYouTubeLiveStreaming(
   // B6: Initialize dynamic audio mixer
   const mixer = new LiveAudioMixer();
   await mixer.resume();
+  // "Stop sharing" was pressed meanwhile: the stop has released the capture; the mixer is ours to close.
+  if (epoch !== streamEpoch) {
+    mixer.close();
+    toast.dismiss("yt-stream-init");
+    return null;
+  }
   activeMixer = mixer;
   const mixedAudioTrack = mixer.updateSources(localAudioTrack, remoteAudioTracks);
 
@@ -481,12 +471,14 @@ export async function startYouTubeLiveStreaming(
   activeRecorder = recorder;
 
   recorder.ondataavailable = async (e: BlobEvent) => {
+    // A recorder hands over its last piece after it was stopped (stream ended, or replaced while
+    // reconnecting). Queued, it could not be sent and the ended stream was reported as failed.
+    if (activeRecorder !== recorder) return;
     if (e.data && e.data.size > 0 && !isStopping) {
       try {
         const buf = await e.data.arrayBuffer();
-        const seq = ++currentSeq;
-        chunkQueue.push({ seq, data: new Uint8Array(buf) });
-        processChunkQueue();
+        if (activeRecorder !== recorder || isStopping) return;
+        sender.push(++currentSeq, new Uint8Array(buf));
       } catch (err) {
         console.error("[YouTubeService] Error processing recorded slice:", err);
       }
@@ -501,6 +493,9 @@ export async function startYouTubeLiveStreaming(
 
     if (onSignal) {
       unsubscribeStatusSignal = onSignal("rtmpStatus", (payload: any) => {
+        // The messages go to the whole class and name no stream: the ones that come before this
+        // stream's "ready" are about the class's previous stream (see createStatusGate).
+        if (!statusGate.admit(payload?.status)) return;
         // Honest status handling (B4)
         if (payload?.status === "ready") {
           clearTimeout(timeout);
@@ -522,11 +517,7 @@ export async function startYouTubeLiveStreaming(
             });
           }
         } else if (payload?.status === "stats") {
-          onStatsUpdate?.({
-            fps: payload.fps || 0,
-            speed: payload.speed || 0,
-            bitrateKbps: payload.bitrateKbps || 0,
-          });
+          onStatsUpdate?.(readStreamStats(payload));
         } else if (payload?.status === "error") {
           if (payload?.code === "NO_SESSION") {
             triggerAutoRecovery();
@@ -535,7 +526,7 @@ export async function startYouTubeLiveStreaming(
             handleFatalError(payload.message || `YouTube Stream Error: ${payload.code || "unknown"}`);
           }
         } else if (payload?.status === "ended") {
-          stopYouTubeLiveStreaming(hasReachedActiveState);
+          stopYouTubeLiveStreaming(hasReachedActiveState, true);
         }
       });
     } else {
@@ -544,24 +535,22 @@ export async function startYouTubeLiveStreaming(
     }
   });
 
-  // Emit startRtmpStream signal to server with ack callback
-  if (emitSignal) {
-    emitSignal("startRtmpStream", { classId: meetingCode, rtmpUrl }, (ack?: any) => {
-      if (ack?.error) {
-        toast.dismiss("yt-stream-init");
-        handleFatalError(`Server rejected live stream: ${ack.error}`);
-      }
-    });
-  }
+  // Ask the server to start the encoder. Its answer carries the key of this one stream.
+  const keyPromise = requestLiveStream(emitSignal, meetingCode, rtmpUrl);
 
   try {
-    // Wait for server ready handshake
-    await readyPromise;
+    // Wait for server ready handshake and for the stream's key
+    const [, streamKey] = await Promise.all([readyPromise, keyPromise]);
+    // Stopped while connecting ("Stop sharing", or the dialog's button): the stop has done the rest.
+    if (epoch !== streamEpoch) return null;
+    beginSending(streamKey);
     // Start recorder producing 1-second timeslices
     recorder.start(1000);
   } catch (err: any) {
     toast.dismiss("yt-stream-init");
-    handleFatalError(`Failed to connect encoder: ${err.message}`);
+    const reason = String(err?.message || err);
+    if (epoch !== streamEpoch) return null; // stopped while connecting: not a failure to report
+    handleFatalError(/^(Server rejected live stream|Failed to connect encoder|The live streaming server|Server not configured)/.test(reason) ? reason : `Failed to connect encoder: ${reason}`);
     return null;
   }
 
@@ -591,9 +580,11 @@ export function updateYouTubeLiveAudioSources(
 /**
  * Stops ongoing live stream following strict sequence (B7).
  */
-export async function stopYouTubeLiveStreaming(showEndedToast: boolean = true): Promise<void> {
+export async function stopYouTubeLiveStreaming(showEndedToast: boolean = true, endedByServer: boolean = false): Promise<void> {
   if (isStopping) return;
   isStopping = true;
+  streamEpoch++;
+  toast.dismiss("yt-stream-reconnect"); // a reconnect that was under way is over, too
 
   const reachedActive = hasReachedActiveState;
   hasReachedActiveState = false;
@@ -606,28 +597,18 @@ export async function stopYouTubeLiveStreaming(showEndedToast: boolean = true): 
     activeRecorder = null;
   }
 
-  // 2. Wait up to 3s for final chunk POST to complete
-  if (chunkQueue.length > 0) {
-    await new Promise<void>((resolve) => {
-      finalChunkDrainResolve = resolve;
-      processChunkQueue();
-      setTimeout(() => {
-        if (finalChunkDrainResolve) {
-          finalChunkDrainResolve();
-          finalChunkDrainResolve = null;
-        }
-      }, 3000);
-    });
-  }
-  chunkQueue.length = 0;
+  // 2. The piece that is on its way gets up to 3s to arrive; what is waiting is dropped
+  await sender.end(3000);
 
-  // 3. Emit stopRtmpStream signal to server
-  if (activeEmitSignal && activeMeetingCode) {
+  // 3. Emit stopRtmpStream signal to server - unless the server is the one that ended the stream.
+  // Its "ended" can be about a stream that another device of the host has replaced already, and
+  // "stop" names no stream: it would end the new one.
+  if (!endedByServer && activeEmitSignal && activeMeetingCode) {
     try {
       activeEmitSignal("stopRtmpStream", { classId: activeMeetingCode });
     } catch {}
-    activeEmitSignal = null;
   }
+  activeEmitSignal = null;
 
   // 4. Release display tracks, close audio mixer, clear listeners (B7)
   if (activeDisplayStream) {

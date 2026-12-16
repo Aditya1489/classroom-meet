@@ -991,6 +991,8 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
       setIsReconnecting(false);
       setReconnectStartedAt(null);
       // Camera and mic must not stay on in a tab that is no longer in the class.
+      // Nor may it go on streaming the class to YouTube (it would broadcast this "opened elsewhere" page).
+      void stopYouTubeLiveStreaming(false);
       try {
         engine.disconnect();
       } catch {}
@@ -2357,11 +2359,9 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
   const handleStartYouTubeLive = async () => {
     try {
       setIsLiveConnecting(true);
-      const authSessionToken = session?.access_token || engineRef.current?.getAuthToken() || "";
       const liveStreamSession = await startYouTubeLiveStreaming({
         meetingCode,
         title: `${myName}'s Mathsy Live Class - ${meetingCode}`,
-        token: authSessionToken,
         localAudioTrack,
         remoteAudioTracks: remoteParticipants
           .map((p) => p.audioTrack)
