@@ -1,6 +1,6 @@
 import { Router, Request, Response } from "express";
 import crypto from "node:crypto";
-import { requireAuth } from "./auth";
+import { requireAccount } from "./auth";
 import { requirePlatformSuperadmin, isPlatformSuperadmin } from "../middleware/superadminAuth";
 import { query } from "../db";
 import {
@@ -18,7 +18,7 @@ export const adminRouter = Router();
  * GET /api/admin/check
  * Lightweight check returning whether the current session is a platform superadmin
  */
-adminRouter.get("/check", requireAuth, async (req: Request, res: Response) => {
+adminRouter.get("/check", requireAccount, async (req: Request, res: Response) => {
   const user = (req as any).user;
   const isSuper = await isPlatformSuperadmin(user.id);
   return res.json({ isSuperadmin: isSuper });
@@ -28,7 +28,7 @@ adminRouter.get("/check", requireAuth, async (req: Request, res: Response) => {
  * GET /api/admin/organizations
  * Lists all customer organizations across the platform with owner details, key counts, and search
  */
-adminRouter.get("/organizations", requireAuth, requirePlatformSuperadmin, async (req: Request, res: Response) => {
+adminRouter.get("/organizations", requireAccount, requirePlatformSuperadmin, async (req: Request, res: Response) => {
   try {
     const { q, limit = "50", offset = "0", status } = req.query;
     const searchFilter = typeof q === "string" && q.trim().length > 0 ? q.trim().toLowerCase() : null;
@@ -129,7 +129,7 @@ adminRouter.get("/organizations", requireAuth, requirePlatformSuperadmin, async 
  * POST /api/admin/organizations
  * Superadmin-driven onboarding: creates a customer organization and attaches designated owner
  */
-adminRouter.post("/organizations", requireAuth, requirePlatformSuperadmin, async (req: Request, res: Response) => {
+adminRouter.post("/organizations", requireAccount, requirePlatformSuperadmin, async (req: Request, res: Response) => {
   try {
     const superadmin = (req as any).user;
     const { name, slug, ownerEmail, planTier = "free", settings } = req.body;
@@ -241,7 +241,7 @@ adminRouter.post("/organizations", requireAuth, requirePlatformSuperadmin, async
  * GET /api/admin/organizations/:orgId
  * Detailed cross-tenant customer profile, including members, apps, and masked API keys
  */
-adminRouter.get("/organizations/:orgId", requireAuth, requirePlatformSuperadmin, async (req: Request, res: Response) => {
+adminRouter.get("/organizations/:orgId", requireAccount, requirePlatformSuperadmin, async (req: Request, res: Response) => {
   try {
     const orgId = String(req.params.orgId);
 
@@ -333,7 +333,7 @@ adminRouter.get("/organizations/:orgId", requireAuth, requirePlatformSuperadmin,
  * Issues a new API key for the customer organization on behalf of platform owner.
  * Returns raw secret ONCE.
  */
-adminRouter.post("/organizations/:orgId/keys", requireAuth, requirePlatformSuperadmin, async (req: Request, res: Response) => {
+adminRouter.post("/organizations/:orgId/keys", requireAccount, requirePlatformSuperadmin, async (req: Request, res: Response) => {
   try {
     const orgId = String(req.params.orgId);
     const superadmin = (req as any).user;
@@ -396,7 +396,7 @@ adminRouter.post("/organizations/:orgId/keys", requireAuth, requirePlatformSuper
  * POST /api/admin/organizations/:orgId/keys/:keyId/rotate
  * Superadmin rotates a customer API key. Revokes previous key and returns new raw secret ONCE.
  */
-adminRouter.post("/organizations/:orgId/keys/:keyId/rotate", requireAuth, requirePlatformSuperadmin, async (req: Request, res: Response) => {
+adminRouter.post("/organizations/:orgId/keys/:keyId/rotate", requireAccount, requirePlatformSuperadmin, async (req: Request, res: Response) => {
   try {
     const orgId = String(req.params.orgId);
     const keyId = String(req.params.keyId);
@@ -431,7 +431,7 @@ adminRouter.post("/organizations/:orgId/keys/:keyId/rotate", requireAuth, requir
  * DELETE /api/admin/organizations/:orgId/keys/:keyId
  * Superadmin revokes a customer API key
  */
-adminRouter.delete("/organizations/:orgId/keys/:keyId", requireAuth, requirePlatformSuperadmin, async (req: Request, res: Response) => {
+adminRouter.delete("/organizations/:orgId/keys/:keyId", requireAccount, requirePlatformSuperadmin, async (req: Request, res: Response) => {
   try {
     const orgId = String(req.params.orgId);
     const keyId = String(req.params.keyId);

@@ -1,5 +1,5 @@
 import { Router, Request, Response } from "express";
-import { requireAuth } from "./auth";
+import { requireAccount } from "./auth";
 import { query } from "../db";
 import { isUuid } from "../services/validation";
 import {
@@ -35,8 +35,8 @@ export async function requireOrgRole(req: Request, res: Response, allowedRoles =
     return true;
   }
 
-  // Non-UUID identities (e.g. embed participant tokens) can never be organization members.
-  if (!isUuid(String(user?.id ?? ""))) {
+  // Class tokens (whatever person id they carry) and non-UUID identities can never be organization members.
+  if (user?.isParticipantToken || !isUuid(String(user?.id ?? ""))) {
     res.status(403).json({
       error: "Forbidden: You do not have permission to manage this organization or its credentials",
       code: "ORG_ACCESS_DENIED",
@@ -64,7 +64,7 @@ export async function requireOrgRole(req: Request, res: Response, allowedRoles =
  * POST /api/organizations/:orgId/keys
  * Create a new API Key (Raw secret returned ONCE)
  */
-apiKeysRouter.post("/:orgId/keys", requireAuth, async (req: Request, res: Response) => {
+apiKeysRouter.post("/:orgId/keys", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin", "developer"]);
     if (!authorized) return;
@@ -108,7 +108,7 @@ apiKeysRouter.post("/:orgId/keys", requireAuth, async (req: Request, res: Respon
  * GET /api/organizations/:orgId/keys
  * List masked API keys for organization
  */
-apiKeysRouter.get("/:orgId/keys", requireAuth, async (req: Request, res: Response) => {
+apiKeysRouter.get("/:orgId/keys", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin", "developer", "viewer"]);
     if (!authorized) return;
@@ -127,7 +127,7 @@ apiKeysRouter.get("/:orgId/keys", requireAuth, async (req: Request, res: Respons
  * DELETE /api/organizations/:orgId/keys/:keyId
  * Revoke an API key
  */
-apiKeysRouter.delete("/:orgId/keys/:keyId", requireAuth, async (req: Request, res: Response) => {
+apiKeysRouter.delete("/:orgId/keys/:keyId", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin"]);
     if (!authorized) return;
@@ -158,7 +158,7 @@ apiKeysRouter.delete("/:orgId/keys/:keyId", requireAuth, async (req: Request, re
  * POST /api/organizations/:orgId/keys/:keyId/rotate
  * Rotate an existing API key
  */
-apiKeysRouter.post("/:orgId/keys/:keyId/rotate", requireAuth, async (req: Request, res: Response) => {
+apiKeysRouter.post("/:orgId/keys/:keyId/rotate", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin"]);
     if (!authorized) return;
@@ -189,7 +189,7 @@ apiKeysRouter.post("/:orgId/keys/:keyId/rotate", requireAuth, async (req: Reques
  * GET /api/organizations/:orgId/keys/audit
  * View audit log history for key lifecycle events
  */
-apiKeysRouter.get("/:orgId/keys/audit", requireAuth, async (req: Request, res: Response) => {
+apiKeysRouter.get("/:orgId/keys/audit", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin"]);
     if (!authorized) return;

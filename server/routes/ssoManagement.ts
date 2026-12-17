@@ -1,5 +1,5 @@
 import { Router, Request, Response } from "express";
-import { requireAuth } from "./auth";
+import { requireAccount } from "./auth";
 import { requireOrgRole } from "./apiKeys";
 import {
   getOrCreateSsoConfig,
@@ -16,7 +16,7 @@ import {
 export const ssoManagementRouter = Router({ mergeParams: true });
 
 // All routes require authentication
-ssoManagementRouter.use(requireAuth);
+ssoManagementRouter.use(requireAccount);
 
 /**
  * GET /api/organizations/:orgId/sso/config

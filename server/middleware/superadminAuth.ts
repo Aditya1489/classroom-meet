@@ -59,7 +59,8 @@ export async function requirePlatformSuperadmin(req: Request, res: Response, nex
     });
   }
 
-  const authorized = await isPlatformSuperadmin(user.id);
+  // A class token is never the account whose id it carries.
+  const authorized = user.isParticipantToken ? false : await isPlatformSuperadmin(user.id);
 
   if (!authorized) {
     logger.warn("[SuperadminAuth] Unauthorized cross-tenant access attempt rejected", {

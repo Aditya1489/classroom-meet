@@ -1,5 +1,5 @@
 import { Router, Request, Response } from "express";
-import { requireAuth, authMiddleware } from "./auth";
+import { requireAccount, authMiddleware } from "./auth";
 import {
   createClassSchedule,
   getMySchedule,
@@ -16,7 +16,7 @@ export const schedulesRouter = Router();
  * POST /api/classes/verify-email
  * Verifies whether a student email address exists as an active Google / Gmail / Google Workspace account.
  */
-schedulesRouter.post("/verify-email", requireAuth, async (req: Request, res: Response) => {
+schedulesRouter.post("/verify-email", requireAccount, async (req: Request, res: Response) => {
   try {
     const { email } = req.body;
     if (!email || typeof email !== "string" || !email.trim()) {
@@ -35,7 +35,7 @@ schedulesRouter.post("/verify-email", requireAuth, async (req: Request, res: Res
  * POST /api/classes/schedule
  * Tutor creates a scheduled class, registers invitees, and dispatches Nodemailer invites.
  */
-schedulesRouter.post("/schedule", requireAuth, async (req: Request, res: Response) => {
+schedulesRouter.post("/schedule", requireAccount, async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     if (!user || !user.id) {
@@ -128,7 +128,7 @@ schedulesRouter.post("/schedule", requireAuth, async (req: Request, res: Respons
  * Returns all upcoming and past classes for the authenticated user.
  * Explicit no-store headers prevent Safari and mobile browsers from serving stale cache.
  */
-schedulesRouter.get("/my-schedule", requireAuth, async (req: Request, res: Response) => {
+schedulesRouter.get("/my-schedule", requireAccount, async (req: Request, res: Response) => {
   try {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
     res.setHeader("Pragma", "no-cache");
@@ -213,7 +213,7 @@ schedulesRouter.post("/invite/:token/rsvp", authMiddleware, async (req: Request,
  * DELETE /api/classes/:id
  * Tutor cancels their scheduled class.
  */
-schedulesRouter.delete("/:id", requireAuth, async (req: Request, res: Response) => {
+schedulesRouter.delete("/:id", requireAccount, async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const rawId = req.params.id;

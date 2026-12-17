@@ -1,5 +1,5 @@
 import { Router, Request, Response } from "express";
-import { requireAuth } from "./auth";
+import { requireAccount } from "./auth";
 import { requireOrgRole } from "./apiKeys";
 import { query } from "../db";
 import {
@@ -19,7 +19,7 @@ export const webhooksRouter = Router();
  * GET /api/organizations/:orgId/webhooks
  * List registered webhook endpoints for the organization
  */
-webhooksRouter.get("/:orgId/webhooks", requireAuth, async (req: Request, res: Response) => {
+webhooksRouter.get("/:orgId/webhooks", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin", "developer", "viewer"]);
     if (!authorized) return;
@@ -38,7 +38,7 @@ webhooksRouter.get("/:orgId/webhooks", requireAuth, async (req: Request, res: Re
  * POST /api/organizations/:orgId/webhooks
  * Register a new webhook endpoint with one-time raw secret reveal
  */
-webhooksRouter.post("/:orgId/webhooks", requireAuth, async (req: Request, res: Response) => {
+webhooksRouter.post("/:orgId/webhooks", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin", "developer"]);
     if (!authorized) return;
@@ -79,7 +79,7 @@ webhooksRouter.post("/:orgId/webhooks", requireAuth, async (req: Request, res: R
  * PATCH /api/organizations/:orgId/webhooks/:endpointId
  * Update an existing webhook endpoint
  */
-webhooksRouter.patch("/:orgId/webhooks/:endpointId", requireAuth, async (req: Request, res: Response) => {
+webhooksRouter.patch("/:orgId/webhooks/:endpointId", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin"]);
     if (!authorized) return;
@@ -161,7 +161,7 @@ webhooksRouter.patch("/:orgId/webhooks/:endpointId", requireAuth, async (req: Re
  * DELETE /api/organizations/:orgId/webhooks/:endpointId
  * Delete a webhook endpoint
  */
-webhooksRouter.delete("/:orgId/webhooks/:endpointId", requireAuth, async (req: Request, res: Response) => {
+webhooksRouter.delete("/:orgId/webhooks/:endpointId", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin"]);
     if (!authorized) return;
@@ -189,7 +189,7 @@ webhooksRouter.delete("/:orgId/webhooks/:endpointId", requireAuth, async (req: R
  * GET /api/organizations/:orgId/webhooks/:endpointId/deliveries
  * List delivery logs for a specific webhook endpoint
  */
-webhooksRouter.get("/:orgId/webhooks/:endpointId/deliveries", requireAuth, async (req: Request, res: Response) => {
+webhooksRouter.get("/:orgId/webhooks/:endpointId/deliveries", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin", "developer", "viewer"]);
     if (!authorized) return;
@@ -234,7 +234,7 @@ webhooksRouter.get("/:orgId/webhooks/:endpointId/deliveries", requireAuth, async
  * POST /api/organizations/:orgId/webhooks/:endpointId/test
  * Dispatches an immediate test event to verify endpoint connectivity
  */
-webhooksRouter.post("/:orgId/webhooks/:endpointId/test", requireAuth, async (req: Request, res: Response) => {
+webhooksRouter.post("/:orgId/webhooks/:endpointId/test", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin", "developer"]);
     if (!authorized) return;

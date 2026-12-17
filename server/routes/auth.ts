@@ -190,6 +190,23 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 }
 
 /**
+ * For routes that act on a Mathsy account: its role and login, its organizations, API keys, webhooks, SSO
+ * settings, schedules, platform admin. A class token (participant token) is issued by an organization for
+ * one class, with a person id that organization chooses, so it is never accepted as the account with that id.
+ */
+export async function requireAccount(req: Request, res: Response, next: NextFunction) {
+  return requireAuth(req, res, () => {
+    if ((req as any).user?.isParticipantToken) {
+      return res.status(403).json({
+        error: "This needs a signed-in Mathsy account; a class link token cannot be used here.",
+        code: "ACCOUNT_REQUIRED",
+      });
+    }
+    return next();
+  });
+}
+
+/**
  * authMiddleware (Optional)
  * Attaches decoded user to req.user if a valid Bearer token is provided, but does not block.
  */
@@ -404,7 +421,8 @@ authRouter.post("/guest", (_req: Request, res: Response) => {
 authRouter.get("/me", requireAuth, async (req: Request, res: Response) => {
   const user = (req as any).user;
   const token = req.headers.authorization!.split(" ")[1];
-  const isSuperadmin = await isPlatformSuperadmin(user.id);
+  // A class token is never the account whose id it carries.
+  const isSuperadmin = user.isParticipantToken ? false : await isPlatformSuperadmin(user.id);
   const needsRoleSelection = Boolean(user.needsRoleSelection) || user.onboarding_completed === false;
 
   return res.json({
@@ -430,7 +448,7 @@ authRouter.get("/me", requireAuth, async (req: Request, res: Response) => {
  * PATCH /api/auth/role
  * Allows updating active user role between tutor and student
  */
-authRouter.patch("/role", requireAuth, async (req: Request, res: Response) => {
+authRouter.patch("/role", requireAccount, async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { role } = req.body;

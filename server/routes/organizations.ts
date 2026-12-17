@@ -1,6 +1,6 @@
 import { Router, Request, Response } from "express";
 import crypto from "node:crypto";
-import { requireAuth } from "./auth";
+import { requireAccount } from "./auth";
 import { query } from "../db";
 import { requireOrgRole } from "./apiKeys";
 import { getOrganizationUsageSummary } from "../services/meteringService";
@@ -20,7 +20,7 @@ function normalizeDomain(d: string): string {
  * GET /api/organizations
  * List all organizations where the authenticated user is a member
  */
-organizationsRouter.get("/", requireAuth, async (req: Request, res: Response) => {
+organizationsRouter.get("/", requireAccount, async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
 
@@ -55,7 +55,7 @@ organizationsRouter.get("/", requireAuth, async (req: Request, res: Response) =>
  * POST /api/organizations
  * Create a new customer organization and assign creator as 'owner'
  */
-organizationsRouter.post("/", requireAuth, async (req: Request, res: Response) => {
+organizationsRouter.post("/", requireAccount, async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { name, slug, settings } = req.body;
@@ -120,7 +120,7 @@ organizationsRouter.post("/", requireAuth, async (req: Request, res: Response) =
  * GET /api/organizations/:orgId
  * Fetch single organization details
  */
-organizationsRouter.get("/:orgId", requireAuth, async (req: Request, res: Response) => {
+organizationsRouter.get("/:orgId", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin", "developer", "member", "viewer"]);
     if (!authorized) return;
@@ -163,7 +163,7 @@ organizationsRouter.get("/:orgId", requireAuth, async (req: Request, res: Respon
  * PATCH /api/organizations/:orgId
  * Update organization name and settings (owner/admin only)
  */
-organizationsRouter.patch("/:orgId", requireAuth, async (req: Request, res: Response) => {
+organizationsRouter.patch("/:orgId", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin"]);
     if (!authorized) return;
@@ -211,7 +211,7 @@ organizationsRouter.patch("/:orgId", requireAuth, async (req: Request, res: Resp
  * GET /api/organizations/:orgId/usage
  * Aggregated auditable usage metrics for the organization
  */
-organizationsRouter.get("/:orgId/usage", requireAuth, async (req: Request, res: Response) => {
+organizationsRouter.get("/:orgId/usage", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin", "developer", "viewer"]);
     if (!authorized) return;
@@ -266,7 +266,7 @@ organizationsRouter.get("/:orgId/usage", requireAuth, async (req: Request, res: 
  * GET /api/organizations/:orgId/apps
  * List customer apps for the organization
  */
-organizationsRouter.get("/:orgId/apps", requireAuth, async (req: Request, res: Response) => {
+organizationsRouter.get("/:orgId/apps", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin", "developer", "viewer"]);
     if (!authorized) return;
@@ -301,7 +301,7 @@ organizationsRouter.get("/:orgId/apps", requireAuth, async (req: Request, res: R
  * POST /api/organizations/:orgId/apps
  * Create a new customer app with allowed domains and branding
  */
-organizationsRouter.post("/:orgId/apps", requireAuth, async (req: Request, res: Response) => {
+organizationsRouter.post("/:orgId/apps", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin", "developer"]);
     if (!authorized) return;
@@ -380,7 +380,7 @@ organizationsRouter.post("/:orgId/apps", requireAuth, async (req: Request, res: 
  * PATCH /api/organizations/:orgId/apps/:appId
  * Update customer app allowed domains, branding, or app name
  */
-organizationsRouter.patch("/:orgId/apps/:appId", requireAuth, async (req: Request, res: Response) => {
+organizationsRouter.patch("/:orgId/apps/:appId", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin", "developer"]);
     if (!authorized) return;
@@ -436,7 +436,7 @@ organizationsRouter.patch("/:orgId/apps/:appId", requireAuth, async (req: Reques
  * DELETE /api/organizations/:orgId/apps/:appId
  * Delete a customer app
  */
-organizationsRouter.delete("/:orgId/apps/:appId", requireAuth, async (req: Request, res: Response) => {
+organizationsRouter.delete("/:orgId/apps/:appId", requireAccount, async (req: Request, res: Response) => {
   try {
     const authorized = await requireOrgRole(req, res, ["owner", "admin"]);
     if (!authorized) return;
