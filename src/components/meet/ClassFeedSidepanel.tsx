@@ -1,7 +1,8 @@
 import { NetBars } from "./NetBars";
 import type { NetQuality } from "@/engine/mediasoupClient";
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
 import { scrollToBottomWithin } from "@/utils/scrollWithin";
+import { POLL_TIME_LIMITS, timeLimitLabel, timeLeftText } from "./pollSync";
 import {
   MessageSquare,
   BarChart2,
@@ -51,6 +52,8 @@ export interface PollItem {
   correctOptionIndex?: number | null;
   pollType?: "mcq" | "multi_correct" | "subjective";
   timerSeconds?: number | null;
+  /** When the time limit runs out, on this page's clock (null: no limit). From the server's `endsInMs`. */
+  endsAt?: number | null;
   isActive: boolean;
   votes: Record<number, number>;
   totalVotes: number;
@@ -93,6 +96,8 @@ interface ClassFeedSidepanelProps {
   onEndPoll: () => void;
   onDismissLeaderboard: () => void;
   hasVoted: boolean;
+  /** The media server keeps a poll's time limit (and ends the poll when it is up): only then may one be chosen. */
+  pollTimerAvailable?: boolean;
   // Participants props
   participants: Array<{
     id: string;
@@ -121,6 +126,36 @@ interface ClassFeedSidepanelProps {
   onToggleCameraPermission?: (peerId: string, allow: boolean) => void;
 }
 
+/**
+ * The countdown of a poll with a time limit, as m:ss ("Time up" at zero). Its own component: it redraws
+ * twice a second, the side panel around it does not.
+ */
+const PollCountdown: React.FC<{ deadline: number; limit: number | null }> = ({ deadline, limit }) => {
+  const [clockNow, setClockNow] = useState(() => Date.now());
+  // A layout effect: the clock is set before the screen is painted, so a new deadline is never shown
+  // against an older clock (that showed more time than the poll has).
+  useLayoutEffect(() => {
+    setClockNow(Date.now());
+    const tick = setInterval(() => setClockNow(Date.now()), 500);
+    return () => clearInterval(tick);
+  }, [deadline]);
+  // Never more than the limit the tutor chose.
+  const secondsLeft = Math.min(limit ?? Infinity, Math.max(0, Math.ceil((deadline - clockNow) / 1000)));
+  const timeUp = secondsLeft === 0;
+  return (
+    <span
+      role="timer"
+      aria-label={timeUp ? "Time is up" : `${secondsLeft} seconds left`}
+      className={`flex items-center gap-1 text-[11px] font-bold tabular-nums ${
+        secondsLeft <= 10 ? "text-amber-400" : "text-zinc-300"
+      }`}
+    >
+      <Clock className="w-3 h-3" />
+      {timeUp ? "Time up" : timeLeftText(secondsLeft)}
+    </span>
+  );
+};
+
 export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
   isOpen,
   activeTab,
@@ -143,6 +178,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
   onEndPoll,
   onDismissLeaderboard,
   hasVoted,
+  pollTimerAvailable = false,
   participants,
   onLowerHand,
   onLowerAllHands,
@@ -172,7 +208,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
   const [newOptions, setNewOptions] = useState<string[]>(["", ""]);
   const [newPollType, setNewPollType] = useState<"mcq" | "multi_correct" | "subjective">("mcq");
   const [newCorrectOption, setNewCorrectOption] = useState<number | null>(null);
-  const [newTimer, setNewTimer] = useState<number | null>(30);
+  const [newTimer, setNewTimer] = useState<number | null>(null);
   const [selectedVoteIndex, setSelectedVoteIndex] = useState<number | null>(null);
   // A new poll starts with nothing chosen: the choice made in the previous poll must not carry over.
   useEffect(() => {
@@ -181,6 +217,22 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
   // A student sees a live poll's bars and percentages only after voting (or once it has ended):
   // before that they would just copy the majority. The tutor always sees them.
   const showResults = isHost || !activePoll?.isActive || hasVoted;
+  // A poll with a time limit: at zero nobody can vote any more; the server ends the poll a moment later
+  // and everybody sees the result. Only "time is up" lives here (it changes once); the ticking countdown
+  // is its own component (PollCountdown), so the panel - chat included - is not redrawn every half second.
+  const pollDeadline = activePoll?.isActive ? activePoll.endsAt ?? null : null;
+  const [timeUp, setTimeUp] = useState(false);
+  useLayoutEffect(() => {
+    if (pollDeadline === null) {
+      setTimeUp(false);
+      return;
+    }
+    const left = pollDeadline - Date.now();
+    setTimeUp(left <= 0);
+    if (left <= 0) return;
+    const at = setTimeout(() => setTimeUp(true), left);
+    return () => clearTimeout(at);
+  }, [pollDeadline]);
   const [copiedLink, setCopiedLink] = useState(false);
 
   const handleScroll = () => {
@@ -245,7 +297,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
       options: newPollType === "subjective" ? [] : filteredOptions,
       pollType: newPollType,
       correctOptionIndex: newCorrectOption,
-      timerSeconds: newTimer,
+      timerSeconds: pollTimerAvailable ? newTimer : null,
     });
     // Not sent (the page said why): keep the form as typed so it can be changed and sent again.
     if (launched === false) return;
@@ -253,6 +305,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
     setNewQuestion("");
     setNewOptions(["", ""]);
     setNewCorrectOption(null);
+    setNewTimer(null); // each new poll starts with no limit, as the tutor chose to have it by default
     setShowCreatePoll(false);
   };
 
@@ -566,6 +619,31 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
                 </div>
               </div>
 
+              {pollTimerAvailable && (
+                <div>
+                  <label className="text-[10px] font-bold text-zinc-400 block mb-1">
+                    Time Limit
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {POLL_TIME_LIMITS.map((limit) => (
+                      <button
+                        key={limit ?? "none"}
+                        type="button"
+                        onClick={() => setNewTimer(limit)}
+                        aria-pressed={newTimer === limit}
+                        className={`py-1.5 px-2.5 rounded-lg text-xs font-bold border transition ${
+                          newTimer === limit
+                            ? "bg-[#1a73e8]/20 border-[#1a73e8] text-[#8ab4f8]"
+                            : "bg-zinc-950 border-white/10 text-zinc-400"
+                        }`}
+                      >
+                        {timeLimitLabel(limit)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {newPollType !== "subjective" && (
                 <div className="space-y-2">
                   <label className="text-[10px] font-bold text-zinc-400 block">
@@ -644,9 +722,14 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
                 <span className="bg-[#1a73e8]/20 text-[#8ab4f8] border border-[#1a73e8]/30 px-2 py-0.5 rounded text-[10px] font-bold uppercase">
                   {activePoll.isActive ? "Live Poll" : "Poll Concluded"}
                 </span>
-                <span className="text-[11px] text-zinc-400 font-semibold">
-                  {activePoll.totalVotes} Votes
-                </span>
+                <div className="flex items-center gap-2">
+                  {pollDeadline !== null && (
+                    <PollCountdown deadline={pollDeadline} limit={activePoll.timerSeconds ?? null} />
+                  )}
+                  <span className="text-[11px] text-zinc-400 font-semibold">
+                    {activePoll.totalVotes} Votes
+                  </span>
+                </div>
               </div>
 
               <h4 className="text-sm font-bold text-white leading-snug">
@@ -667,7 +750,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
                     <div
                       key={idx}
                       onClick={() => {
-                        if (!hasVoted && activePoll.isActive) {
+                        if (!hasVoted && activePoll.isActive && !timeUp) {
                           setSelectedVoteIndex(idx);
                         }
                       }}
@@ -707,7 +790,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
               </div>
 
               {/* Submit Vote Button (for students) */}
-              {activePoll.isActive && !hasVoted && selectedVoteIndex !== null && (
+              {activePoll.isActive && !hasVoted && !timeUp && selectedVoteIndex !== null && (
                 <Button
                   onClick={() => {
                     onVotePoll(selectedVoteIndex);

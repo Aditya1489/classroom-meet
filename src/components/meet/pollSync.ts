@@ -16,7 +16,7 @@ const optionIndexIn = (value: unknown, optionCount: number): number | null =>
  * The poll in a server message, ready to show. `null`: the message is not a poll (the page then keeps
  * what it shows). Counts and voters that make no sense are dropped rather than shown.
  */
-export function pollFromServer(payload: unknown): PollItem | null {
+export function pollFromServer(payload: unknown, now: number = Date.now()): PollItem | null {
   if (!isRecord(payload)) return null;
   if (typeof payload.id !== "string" || !payload.id) return null;
   if (typeof payload.question !== "string" || !payload.question.trim()) return null;
@@ -48,12 +48,19 @@ export function pollFromServer(payload: unknown): PollItem | null {
   }
 
   const timer = payload.timerSeconds;
+  // The server sends how long is left, not its own clock (which may differ from this device's).
+  const left = payload.endsInMs;
+  const endsAt =
+    payload.isActive === true && typeof left === "number" && Number.isFinite(left) && left >= 0 && left <= MAX_TIME_LIMIT_MS
+      ? now + left
+      : null;
   return {
     id: payload.id,
     question: payload.question,
     options,
     pollType: POLL_TYPES.find((type) => type === payload.pollType) ?? "mcq",
     timerSeconds: typeof timer === "number" && Number.isFinite(timer) && timer > 0 ? timer : null,
+    endsAt,
     isActive: payload.isActive === true,
     correctOptionIndex: optionIndexIn(payload.correctOptionIndex, options.length),
     votes,
@@ -66,8 +73,29 @@ export function pollFromServer(payload: unknown): PollItem | null {
 export function voteRefusedMessage(code: unknown): string {
   if (code === "ALREADY_VOTED") return "You have already voted in this poll.";
   if (code === "POLL_CLOSED") return "This poll has ended.";
+  if (code === "TIME_UP") return "Time is up for this poll.";
   if (code === "WRONG_POLL" || code === "NO_POLL") return "This poll is no longer open.";
   return "Your vote was not counted. Please try again.";
+}
+
+/** The longest time limit the media server keeps (an hour). */
+const MAX_TIME_LIMIT_MS = 3600 * 1000;
+
+/**
+ * The time limits a tutor can choose, in seconds (null: none - the tutor ends the poll). When the time
+ * is up the media server ends the poll itself and everybody sees the result.
+ */
+export const POLL_TIME_LIMITS: ReadonlyArray<number | null> = [null, 30, 60, 120, 300];
+
+export function timeLimitLabel(seconds: number | null): string {
+  if (seconds === null) return "No limit";
+  return seconds < 60 ? `${seconds} s` : `${seconds / 60} min`;
+}
+
+/** The countdown, as m:ss. */
+export function timeLeftText(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
 /** What the media server accepts in a new poll (see its socket/polls.ts). */

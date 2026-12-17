@@ -10,7 +10,15 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { pollFromServer, voteRefusedMessage, pollTooLongMessage, POLL_FORM_LIMITS } from "../src/components/meet/pollSync";
+import {
+  pollFromServer,
+  voteRefusedMessage,
+  pollTooLongMessage,
+  POLL_FORM_LIMITS,
+  POLL_TIME_LIMITS,
+  timeLimitLabel,
+  timeLeftText,
+} from "../src/components/meet/pollSync";
 
 const read = (p: string) => fs.readFileSync(path.resolve(process.cwd(), p), "utf8");
 const serverPoll = (extra: Record<string, unknown> = {}) => ({
@@ -175,7 +183,10 @@ describe("Class poll: what the page takes from the server", () => {
     // Launch: the server keeps the answer to itself while the poll is live, and still has it if the
     // tutor's page is reloaded before the poll ends. (Launch is refused for a server that would pass it on.)
     const launch = room.slice(room.indexOf("const handleLaunchPoll = "), room.indexOf("// Vote Poll"));
-    assert.match(launch, /emitSignal\("poll:update", newPoll, \(answer: any\) => \{/);
+    // (the whole poll with the answer; only this page's own clock is left out - see PS-17)
+    assert.match(launch, /correctOptionIndex: pollData\.correctOptionIndex,/);
+    assert.match(launch, /const \{ endsAt: _endsAt, \.\.\.toSend \} = newPoll;/);
+    assert.match(launch, /emitSignal\("poll:update", \{ \.\.\.toSend, timeLimitSeconds: timeLimit \}, \(answer: any\) => \{/);
     assert.doesNotMatch(launch, /correctOptionIndex: null \}/);
 
     // End: not the whole poll with every voter's name (a class could make that too big to be accepted).
@@ -205,5 +216,54 @@ describe("Class poll: what the page takes from the server", () => {
     assert.match(view, /\{showResults && \(\s*<span className="font-bold text-zinc-300 text-\[11px\]">\s*\{percent\}%/, "the percentage only then");
     assert.equal((view.match(/(?<!\$)\{percent\}%/g) || []).length, 1, "no other place shows the percentage");
     assert.equal((view.match(/width: `\$\{percent\}%`/g) || []).length, 1, "no other bar");
+  });
+  it("PS-14: the time left the server sends becomes a deadline on this page's clock", () => {
+    // The server sends how long is left (not its own clock, which may differ from this device's).
+    assert.equal(pollFromServer(serverPoll({ endsInMs: 25000 }), 1000)?.endsAt, 26000);
+    assert.equal(pollFromServer(serverPoll({ endsInMs: 0 }), 1000)?.endsAt, 1000);
+    assert.equal(pollFromServer(serverPoll({ isActive: false, endsInMs: 25000 }), 1000)?.endsAt, null, "ended: no deadline");
+    assert.equal(pollFromServer(serverPoll(), 1000)?.endsAt, null, "an older server (only timerSeconds 30): no deadline");
+    for (const bad of [-1, NaN, Infinity, "25000", 3600001, null, {}]) {
+      assert.equal(pollFromServer(serverPoll({ endsInMs: bad }), 1000)?.endsAt, null, `not a time left: ${String(bad)}`);
+    }
+  });
+
+  it("PS-15: the time limit's words: the choices, the countdown and a late vote", () => {
+    assert.deepEqual([...POLL_TIME_LIMITS], [null, 30, 60, 120, 300]);
+    assert.deepEqual(POLL_TIME_LIMITS.map(timeLimitLabel), ["No limit", "30 s", "1 min", "2 min", "5 min"]);
+    assert.deepEqual([0, 5, 59, 60, 65, 300, -3, 7.9].map(timeLeftText), ["0:00", "0:05", "0:59", "1:00", "1:05", "5:00", "0:00", "0:07"]);
+    assert.equal(voteRefusedMessage("TIME_UP"), "Time is up for this poll.");
+  });
+
+  it("PS-16: the tutor may choose a time limit (none by default); everybody sees the countdown", () => {
+    const panel = read("src/components/meet/ClassFeedSidepanel.tsx");
+    assert.match(panel, /const \[newTimer, setNewTimer\] = useState<number \| null>\(null\);/, "no limit unless the tutor chooses one");
+    assert.match(panel, /\{pollTimerAvailable && \(/, "the choice only with a server that keeps the time");
+    assert.match(panel, /POLL_TIME_LIMITS\.map\(\(limit\) =>/);
+    assert.match(panel, /onClick=\{\(\) => setNewTimer\(limit\)\}/);
+    assert.match(panel, /timerSeconds: pollTimerAvailable \? newTimer : null,/);
+    assert.match(panel, /setNewCorrectOption\(null\);\s*setNewTimer\(null\);/, "after a launch the next poll starts with no limit again");
+    assert.match(panel, /role="timer"/);
+    // the ticking countdown is its own component: the panel around it (chat included) is not redrawn twice a second
+    const countdown = panel.slice(panel.indexOf("const PollCountdown: React.FC"), panel.indexOf("export const ClassFeedSidepanel"));
+    const rest = panel.replace(countdown, "");
+    assert.ok(countdown.length > 0);
+    assert.match(countdown, /useLayoutEffect\(\(\) => \{\s*setClockNow\(Date\.now\(\)\);\s*const tick = setInterval\(\(\) => setClockNow\(Date\.now\(\)\), 500\);/, "the clock is set before a new deadline is painted");
+    assert.match(countdown, /Math\.min\(limit \?\? Infinity, /, "never more time than the limit the tutor chose");
+    assert.doesNotMatch(rest, /clockNow|setInterval\(/, "no ticking clock in the panel itself");
+    assert.match(rest, /const at = setTimeout\(\(\) => setTimeUp\(true\), left\);/, "the panel learns once that the time is up");
+    assert.match(rest, /<PollCountdown deadline=\{pollDeadline\} limit=\{activePoll\.timerSeconds \?\? null\} \/>/);
+    assert.match(panel, /\{timeUp \? "Time up" : timeLeftText\(secondsLeft\)\}/);
+    assert.match(panel, /if \(!hasVoted && activePoll\.isActive && !timeUp\)/, "no choosing once the time is up");
+    assert.match(panel, /\{activePoll\.isActive && !hasVoted && !timeUp && selectedVoteIndex !== null && \(/, "no Submit once the time is up");
+  });
+
+  it("PS-17: the class page sends the chosen limit only to a server that keeps it, and never its own clock", () => {
+    const room = read("src/components/meet/MeetingRoom.tsx");
+    assert.match(room, /setPollTimerAvailable\(roomData\?\.features\?\.pollTimer === true\);/);
+    assert.match(room, /pollTimerAvailable=\{pollTimerAvailable\}/);
+    assert.match(room, /const timeLimit =\s*pollTimerAvailable && typeof pollData\.timerSeconds === "number" \? pollData\.timerSeconds : null;/);
+    assert.match(room, /const \{ endsAt: _endsAt, \.\.\.toSend \} = newPoll;/);
+    assert.match(room, /emitSignal\("poll:update", \{ \.\.\.toSend, timeLimitSeconds: timeLimit \}, /);
   });
 });

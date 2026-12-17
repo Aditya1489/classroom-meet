@@ -771,6 +771,8 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
   // used to grade votes only when the host ends the poll.
   const pollAnswerKeyRef = useRef<{ pollId: string; correctOptionIndex: number | null } | null>(null);
   const [hasVotedPoll, setHasVotedPoll] = useState(false);
+  // The media server keeps a poll's time limit and ends the poll when it is up (roomJoined.features.pollTimer).
+  const [pollTimerAvailable, setPollTimerAvailable] = useState(false);
   // Which poll this page shows now, readable from the server-message handlers.
   const activePollIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -1103,6 +1105,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
       if (typeof roomData?.isChatLocked === "boolean") {
         setIsChatLocked(roomData.isChatLocked);
       }
+      setPollTimerAvailable(roomData?.features?.pollTimer === true);
       // The class poll as the server holds it (none yet: nothing to show). Only from a server that
       // holds the poll itself: an older one handed out whatever poll any student had sent.
       const joinedPoll = roomData?.features?.polls ? pollFromServer(roomData?.activePoll) : null;
@@ -2269,13 +2272,18 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
       toast.error(tooLong, { id: "poll-launch" });
       return false;
     }
+    // A time limit only for a server that keeps it: it ends the poll when the time is up. Its own copy of
+    // the poll comes straight back with the time left; until then this page counts from now.
+    const timeLimit =
+      pollTimerAvailable && typeof pollData.timerSeconds === "number" ? pollData.timerSeconds : null;
     const newPoll: PollItem = {
       id: "poll_" + Date.now(),
       question: pollData.question,
       options: pollData.options,
       pollType: pollData.pollType,
       correctOptionIndex: pollData.correctOptionIndex,
-      timerSeconds: pollData.timerSeconds,
+      timerSeconds: timeLimit,
+      endsAt: timeLimit === null ? null : Date.now() + timeLimit * 1000,
       isActive: true,
       votes: {},
       totalVotes: 0,
@@ -2294,7 +2302,9 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
     setActiveSideTab("polls");
     // The answer goes along: the server keeps it to itself while the poll is live and still has it when
     // this page is reloaded before the poll ends (launch is refused above for a server that would pass it on).
-    engineRef.current?.emitSignal("poll:update", newPoll, (answer: any) => {
+    // This page's clock stays here: the server counts the time from its own.
+    const { endsAt: _endsAt, ...toSend } = newPoll;
+    engineRef.current?.emitSignal("poll:update", { ...toSend, timeLimitSeconds: timeLimit }, (answer: any) => {
       // The server holds the class poll; if it cannot use this one, no student will see it.
       if (answer?.ok !== false) return;
       setActivePoll((current) => (current?.id === newPoll.id ? null : current));
@@ -4389,6 +4399,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
           onEndPoll={handleEndPoll}
           onDismissLeaderboard={() => setActivePoll(null)}
           hasVoted={hasVotedPoll}
+          pollTimerAvailable={pollTimerAvailable}
           participants={allParticipants}
           onLowerHand={(uid) => isHost && handleLowerStudentHand(uid)}
           onLowerAllHands={handleLowerAllHands}
