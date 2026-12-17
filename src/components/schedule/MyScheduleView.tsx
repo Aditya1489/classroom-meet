@@ -16,9 +16,11 @@ import {
   AlertCircle,
   Mail,
   X,
+  BarChart2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../../auth/authContext";
+import { PollResultsModal } from "../polls/PollResultsModal";
 
 interface Attendee {
   email: string;
@@ -66,6 +68,8 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = ({
   const [attendingClasses, setAttendingClasses] = useState<ScheduledClass[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [activeFilter, setActiveFilter] = useState<"upcoming" | "invites" | "past">("upcoming");
+  // Past Classes: the class whose saved poll results are open (its tutor only).
+  const [pollResultsFor, setPollResultsFor] = useState<ScheduledClass | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [respondingToken, setRespondingToken] = useState<string | null>(null);
 
@@ -709,25 +713,44 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = ({
             pastClasses.map((c) => (
               <div
                 key={c.id}
-                className="p-4 rounded-xl bg-[#161512]/60 border border-[#f3eee6]/08 flex items-center justify-between opacity-75"
+                className="p-4 rounded-xl bg-[#161512]/60 border border-[#f3eee6]/08 flex items-center justify-between gap-3"
               >
-                <div>
-                  <h4 className="text-sm font-semibold text-[#f3eee6] line-through decoration-[#a39e94]/50">
+                <div className="min-w-0 opacity-75">
+                  <h4 className="text-sm font-semibold text-[#f3eee6] line-through decoration-[#a39e94]/50 break-words">
                     {c.title}
                   </h4>
                   <p className="text-xs text-[#a39e94]">
                     {formatScheduleTime(c.scheduled_at, c.duration_minutes)}
                   </p>
                 </div>
-                <span className="px-2 py-0.5 rounded-full bg-[#1e1c17] text-[10px] font-mono text-[#a39e94]">
-                  {c.status === "cancelled" ? "Cancelled" : "Completed"}
-                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {c.tutor_id === profile?.id && c.status !== "cancelled" && (
+                    <button
+                      type="button"
+                      onClick={() => setPollResultsFor(c)}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#f59e0b]/30 bg-[#f59e0b]/10 text-[11px] font-semibold text-[#f59e0b] hover:bg-[#f59e0b]/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f59e0b]"
+                    >
+                      <BarChart2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      Poll results
+                    </button>
+                  )}
+                  <span className="px-2 py-0.5 rounded-full bg-[#1e1c17] text-[10px] font-mono text-[#a39e94]">
+                    {c.status === "cancelled" ? "Cancelled" : "Completed"}
+                  </span>
+                </div>
               </div>
             ))
           )}
         </div>
       )}
+
+      {pollResultsFor && (
+        <PollResultsModal
+          roomCode={pollResultsFor.room_code}
+          title={pollResultsFor.title}
+          onClose={() => setPollResultsFor(null)}
+        />
+      )}
     </div>
   );
 };
-

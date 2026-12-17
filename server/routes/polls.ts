@@ -23,7 +23,7 @@ pollsRouter.get(
       const pollsRes = await query(
         `SELECT id, room_code, created_by, question, poll_type, correct_option_index, timer_seconds, is_active, created_at, ended_at
          FROM polls
-         WHERE room_code = $1
+         WHERE room_code = $1 AND client_poll_id IS NULL -- saved class results are the tutor's only (poll-results)
          ORDER BY created_at DESC;`,
         [roomCode]
       );

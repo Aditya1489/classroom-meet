@@ -100,6 +100,16 @@ import { chatLockNotice } from "./chatLockNotice";
 import { isFromTutor, layoutAfterWhiteboardState, toastBottomOffset } from "./layoutSync";
 import { relayRefusedMessage } from "./serverNotices";
 import { pollFromServer, voteRefusedMessage, pollTooLongMessage } from "./pollSync";
+import {
+  pollsToSave,
+  pollResultBody,
+  pollResultKey,
+  localPollResult,
+  parsePollResults,
+  parseSavedPoll,
+  upsertPollResult,
+  type SavedPollResult,
+} from "./pollResults";
 
 interface MeetingRoomProps {
   meetingCode: string;
@@ -779,6 +789,78 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
     activePollIdRef.current = activePoll?.id ?? null;
   }, [activePoll]);
 
+  // The tutor's record of this class's polls with their results ("Earlier polls"), and what is saved of
+  // them. Only polls the class server sent are saved: one it refused never reached the class.
+  const [earlierPolls, setEarlierPolls] = useState<SavedPollResult[]>([]);
+  const savedPollKeysRef = useRef<Map<string, string>>(new Map());
+  const serverPollIdsRef = useRef<Set<string>>(new Set());
+  const previousPollRef = useRef<PollItem | null>(null);
+
+  /**
+   * Saves one poll's result (the tutor's app; a demo class has no backend, so it is only listed). The same
+   * result is sent once; a save that fails is tried again twice. It is listed at once either way.
+   */
+  const savePollResultRef = useRef<(poll: PollItem) => Promise<void>>(async () => {});
+  savePollResultRef.current = async (poll: PollItem) => {
+    if (!serverPollIdsRef.current.has(poll.id)) return;
+    const answer =
+      pollAnswerKeyRef.current?.pollId === poll.id ? pollAnswerKeyRef.current.correctOptionIndex : undefined;
+    const body = pollResultBody(poll, answer);
+    if (!body) return;
+    const key = pollResultKey(poll.id, body);
+    if (savedPollKeysRef.current.get(poll.id) === key) return;
+    savedPollKeysRef.current.set(poll.id, key);
+    setEarlierPolls((list) => upsertPollResult(list, localPollResult(poll, answer)));
+    if (isDemoClass) return;
+    for (const waitMs of [0, 2000, 6000]) {
+      if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
+      if (savedPollKeysRef.current.get(poll.id) !== key) return; // a newer result of this poll is on its way
+      const res = await dbClient.savePollResult(meetingCode, poll.id, body);
+      if (res.ok) {
+        const saved = parseSavedPoll(res.json);
+        if (saved) setEarlierPolls((list) => upsertPollResult(list, saved));
+        return;
+      }
+      // Refusals that a second try would not change.
+      if ([400, 401, 403, 404, 409].includes(res.status)) break;
+    }
+    if (savedPollKeysRef.current.get(poll.id) === key) savedPollKeysRef.current.delete(poll.id);
+    toast.error("This poll's result could not be saved.", { id: `poll-save-${poll.id}` });
+  };
+
+  // When the class poll changes, the tutor's app saves the poll that ended - or a live one that went
+  // without ending (replaced by a new poll, or no longer held by the class server) as it last stood.
+  useEffect(() => {
+    const prev = previousPollRef.current;
+    previousPollRef.current = activePoll;
+    if (!isHostRef.current) return;
+    for (const poll of pollsToSave(prev, activePoll)) void savePollResultRef.current(poll);
+  }, [activePoll]);
+
+  // The tutor sees the polls saved for this class before (an earlier visit, or before a refresh).
+  useEffect(() => {
+    if (!isHost || isDemoClass) return;
+    let cancelled = false;
+    void dbClient.getPollResults(meetingCode, { currentSession: true }).then((res) => {
+      if (cancelled || !res.ok) return;
+      const saved = parsePollResults(res.json);
+      setEarlierPolls((list) => list.reduce((merged, poll) => (merged.some((p) => p.id === poll.id) ? merged : [...merged, poll]), saved));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isHost, isDemoClass, meetingCode]);
+
+  // Ending the class while a poll is still open: the class server drops it, so its result is saved now.
+  const saveLivePollAtClassEnd = async () => {
+    const poll = activePoll;
+    if (!poll || !poll.isActive) return;
+    await Promise.race([
+      savePollResultRef.current({ ...poll, isActive: false }),
+      new Promise((resolve) => setTimeout(resolve, 3000)),
+    ]);
+  };
+
   // Floating Reactions State
   const [activeReactions, setActiveReactions] = useState<FloatingReaction[]>([]);
   const [showReactionPicker, setShowReactionPicker] = useState(false);
@@ -1110,6 +1192,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
       // holds the poll itself: an older one handed out whatever poll any student had sent.
       const joinedPoll = roomData?.features?.polls ? pollFromServer(roomData?.activePoll) : null;
       if (joinedPoll) {
+        serverPollIdsRef.current.add(joinedPoll.id);
         activePollIdRef.current = joinedPoll.id;
         setActivePoll(joinedPoll);
         setHasVotedPoll(roomData?.pollVoted === true);
@@ -1412,6 +1495,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
     engine.onPollUpdate = (payload) => {
       const poll = pollFromServer(payload);
       if (!poll) return;
+      serverPollIdsRef.current.add(poll.id);
       const isNewPoll = activePollIdRef.current !== poll.id;
       activePollIdRef.current = poll.id;
       setActivePoll(poll);
@@ -2622,6 +2706,9 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
       setIsYouTubeLive(false);
     }
     if (isHost) {
+      try {
+        await saveLivePollAtClassEnd();
+      } catch {}
       try {
         await dbClient.endMeeting(meetingCode);
       } catch (err) {
@@ -4400,6 +4487,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
           onDismissLeaderboard={() => setActivePoll(null)}
           hasVoted={hasVotedPoll}
           pollTimerAvailable={pollTimerAvailable}
+          earlierPolls={isHost ? earlierPolls : []}
           participants={allParticipants}
           onLowerHand={(uid) => isHost && handleLowerStudentHand(uid)}
           onLowerAllHands={handleLowerAllHands}

@@ -3,6 +3,8 @@ import type { NetQuality } from "@/engine/mediasoupClient";
 import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
 import { scrollToBottomWithin } from "@/utils/scrollWithin";
 import { POLL_TIME_LIMITS, timeLimitLabel, timeLeftText } from "./pollSync";
+import type { SavedPollResult } from "./pollResults";
+import { PollResultsList } from "../polls/PollResultsList";
 import {
   MessageSquare,
   BarChart2,
@@ -98,6 +100,8 @@ interface ClassFeedSidepanelProps {
   hasVoted: boolean;
   /** The media server keeps a poll's time limit (and ends the poll when it is up): only then may one be chosen. */
   pollTimerAvailable?: boolean;
+  /** The tutor's earlier polls in this class, with their results (saved ones and this session's). */
+  earlierPolls?: SavedPollResult[];
   // Participants props
   participants: Array<{
     id: string;
@@ -179,6 +183,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
   onDismissLeaderboard,
   hasVoted,
   pollTimerAvailable = false,
+  earlierPolls = [],
   participants,
   onLowerHand,
   onLowerAllHands,
@@ -221,6 +226,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
   // and everybody sees the result. Only "time is up" lives here (it changes once); the ticking countdown
   // is its own component (PollCountdown), so the panel - chat included - is not redrawn every half second.
   const pollDeadline = activePoll?.isActive ? activePoll.endsAt ?? null : null;
+  const shownEarlierPolls = earlierPolls.filter((poll) => poll.id !== activePoll?.id).reverse();
   const [timeUp, setTimeUp] = useState(false);
   useLayoutEffect(() => {
     if (pollDeadline === null) {
@@ -873,6 +879,16 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
                 </p>
               </div>
             )
+          )}
+
+          {/* Earlier polls in this class, newest first (the tutor's own record; the card above shows the current one) */}
+          {isHost && shownEarlierPolls.length > 0 && (
+            <section aria-labelledby="earlier-polls-title" className="pt-2 space-y-2">
+              <h3 id="earlier-polls-title" className="text-[11px] font-bold uppercase tracking-wide text-zinc-400">
+                Earlier polls ({shownEarlierPolls.length})
+              </h3>
+              <PollResultsList polls={shownEarlierPolls} />
+            </section>
           )}
         </div>
       )}

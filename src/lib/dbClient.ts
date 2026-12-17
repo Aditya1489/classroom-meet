@@ -3,6 +3,8 @@
  * Communicates with the PostgreSQL backend API (http://localhost:5001/api).
  */
 
+import { fitsKeepalive } from "../components/meet/pollResults";
+
 export const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api";
 
 function getAuthHeaders(customToken?: string, roomCode?: string): HeadersInit {
@@ -438,6 +440,64 @@ export const dbClient = {
     } catch (err) {
       console.warn("[dbClient] Error voting on poll:", err);
       return false;
+    }
+  },
+
+  /**
+   * Saved class poll results (the class's tutor only; also after the class).
+   * Saves one poll's result; `keepalive` lets the save finish while the page is being left.
+   */
+  async savePollResult(
+    roomCode: string,
+    pollId: string,
+    body: unknown
+  ): Promise<{ ok: boolean; status: number; json: any }> {
+    try {
+      const payload = JSON.stringify(body);
+      const send = (keepalive: boolean) =>
+        fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/poll-results/${encodeURIComponent(pollId)}`, {
+          method: "PUT",
+          headers: getAuthHeaders(undefined, roomCode),
+          body: payload,
+          keepalive,
+        });
+      const keepalive = fitsKeepalive(payload);
+      // The browser also refuses keepalive requests when others are still in flight past its 64 KB
+      // allowance; then the same save is sent again as a normal request.
+      const res = await send(keepalive).catch((err) => {
+        if (!keepalive) throw err;
+        return send(false);
+      });
+      let json: any = null;
+      try {
+        json = await res.json();
+      } catch {}
+      return { ok: res.ok, status: res.status, json };
+    } catch (err) {
+      console.warn("[dbClient] Error saving poll result:", err);
+      return { ok: false, status: 0, json: null };
+    }
+  },
+
+  /** The class's saved poll results; with currentSession, only those since the class was last opened. */
+  async getPollResults(
+    roomCode: string,
+    options: { currentSession?: boolean } = {}
+  ): Promise<{ ok: boolean; status: number; json: any }> {
+    try {
+      const query = options.currentSession ? "?session=current" : "";
+      const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/poll-results${query}`, {
+        headers: getAuthHeaders(undefined, roomCode),
+        cache: "no-store",
+      });
+      let json: any = null;
+      try {
+        json = await res.json();
+      } catch {}
+      return { ok: res.ok, status: res.status, json };
+    } catch (err) {
+      console.warn("[dbClient] Error loading poll results:", err);
+      return { ok: false, status: 0, json: null };
     }
   },
 

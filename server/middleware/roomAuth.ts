@@ -17,6 +17,33 @@ export function sanitizeRoomCode(code: any): string {
   return String(raw).trim().toLowerCase();
 }
 
+/** Mathsy's own organization (migration 002 put the older Mathsy classes under it). */
+const FIRST_PARTY_ORG_ID = "00000000-0000-0000-0000-000000000001";
+
+/**
+ * Whether the signed-in user is this class's own tutor: the account that owns the class, or a host
+ * participant token issued for this very class in the class's organization. Unlike the general host
+ * check, a host token of one class gives nothing in another. `room` needs room_code, tutor_id, metadata
+ * and organization_id. Works for ended classes too.
+ *
+ * A partner organization's class (made through its API) has no Mathsy account as its tutor, so there only
+ * the class's host token counts - even if an account id has been written on the class.
+ */
+export function isClassTutor(room: any, user: any): boolean {
+  if (!room || !user) return false;
+  if (user.isParticipantToken) {
+    if (user.role !== "tutor" || user.permissions?.isHost !== true) return false;
+    if (typeof user.room_code !== "string" || user.room_code.trim().toLowerCase() !== String(room.room_code).toLowerCase()) return false;
+    return Boolean(user.tenant_id && room.organization_id && String(user.tenant_id) === String(room.organization_id));
+  }
+  const id = String(user.id || "");
+  if (!id) return false;
+  if (room.organization_id && String(room.organization_id) !== FIRST_PARTY_ORG_ID) return false;
+  return Boolean(
+    (room.tutor_id && String(room.tutor_id) === id) || (room.metadata?.tutor_id && String(room.metadata.tutor_id) === id)
+  );
+}
+
 /**
  * Room authorization is strictly authoritative and queries PostgreSQL directly on every
  * request to eliminate security risks with stale active/ended status, revoked access,
