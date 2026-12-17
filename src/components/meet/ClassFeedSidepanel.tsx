@@ -178,6 +178,9 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
   useEffect(() => {
     setSelectedVoteIndex(null);
   }, [activePoll?.id]);
+  // A student sees a live poll's bars and percentages only after voting (or once it has ended):
+  // before that they would just copy the majority. The tutor always sees them.
+  const showResults = isHost || !activePoll?.isActive || hasVoted;
   const [copiedLink, setCopiedLink] = useState(false);
 
   const handleScroll = () => {
@@ -675,10 +678,12 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
                       }`}
                     >
                       {/* Vote Progress Bar */}
-                      <div
-                        className="absolute inset-y-0 left-0 bg-[#1a73e8]/20 transition-all duration-500"
-                        style={{ width: `${percent}%` }}
-                      />
+                      {showResults && (
+                        <div
+                          className="absolute inset-y-0 left-0 bg-[#1a73e8]/20 transition-all duration-500"
+                          style={{ width: `${percent}%` }}
+                        />
+                      )}
 
                       <div className="relative flex items-center justify-between z-10 text-xs">
                         <div className="flex items-center gap-2">
@@ -690,9 +695,11 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
                             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
                           )}
                         </div>
-                        <span className="font-bold text-zinc-300 text-[11px]">
-                          {percent}%
-                        </span>
+                        {showResults && (
+                          <span className="font-bold text-zinc-300 text-[11px]">
+                            {percent}%
+                          </span>
+                        )}
                       </div>
                     </div>
                   );

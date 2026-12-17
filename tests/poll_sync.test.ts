@@ -195,4 +195,15 @@ describe("Class poll: what the page takes from the server", () => {
     const block = room.slice(start, start + 2000);
     assert.match(block, /\} else if \(roomData\?\.features\?\.polls\) \{[\s\S]*?setActivePoll\(\(current\) => \(current\?\.isActive \? null : current\)\);\s*\}/);
   });
+  it("PS-13: a student sees the bars and percentages only after voting (or once the poll has ended)", () => {
+    // Before voting a student would otherwise just copy the majority. The tutor always sees them.
+    const panel = read("src/components/meet/ClassFeedSidepanel.tsx");
+    const view = panel.slice(panel.indexOf("{/* Voting Options */}"), panel.indexOf("{/* Submit Vote Button"));
+    assert.ok(view.length > 0, "the live poll's options are where they were");
+    assert.match(panel, /const showResults = isHost \|\| !activePoll\?\.isActive \|\| hasVoted;/);
+    assert.match(view, /\{showResults && \(\s*<div\s+className="absolute inset-y-0 left-0 bg-\[#1a73e8\]\/20/, "the bar only then");
+    assert.match(view, /\{showResults && \(\s*<span className="font-bold text-zinc-300 text-\[11px\]">\s*\{percent\}%/, "the percentage only then");
+    assert.equal((view.match(/(?<!\$)\{percent\}%/g) || []).length, 1, "no other place shows the percentage");
+    assert.equal((view.match(/width: `\$\{percent\}%`/g) || []).length, 1, "no other bar");
+  });
 });
