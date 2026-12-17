@@ -266,6 +266,8 @@ export class MathsyMediasoupEngine {
   public onPeerLeft?: (peerId: string, userId?: string, name?: string) => void;
   public onChatMessage?: (message: ChatMessage) => void;
   public onPollsChange?: (polls: Poll[]) => void;
+  /** The class poll as the server holds it now (started, a vote counted, ended). */
+  public onPollUpdate?: (poll: unknown) => void;
   public onReaction?: (reaction: ReactionEvent) => void;
   public onWhiteboardData?: (data: any) => void;
   public onConnectionStateChange?: (state: "connecting" | "connected" | "disconnected" | "failed", errorMessage?: string) => void;
@@ -289,6 +291,11 @@ export class MathsyMediasoupEngine {
    * client then follows that list ("roomState") instead of guessing who is present from heartbeats.
    */
   public serverRoster = false;
+  /**
+   * True once the media server said it holds the class poll itself (roomJoined.features.polls). An
+   * older server passed on whatever poll any student sent, so its poll messages are not shown.
+   */
+  public serverPolls = false;
   /** Producers being received right now, so the same stream is never requested twice. */
   private consumingProducers = new Set<string>();
   private finalizePeerLeftFn: ((data: any, opts?: { exact?: boolean }) => void) | null = null;
@@ -517,6 +524,7 @@ export class MathsyMediasoupEngine {
     this.authRetryCount = 0;
     this.replacedByNewerSession = false;
     this.serverRoster = false;
+    this.serverPolls = false;
     this.onConnectionStateChange?.("connecting");
     this.roomId = (roomId || "").toLowerCase().trim();
     this.isHostUser = role === "host" || role === "tutor";
@@ -835,6 +843,7 @@ export class MathsyMediasoupEngine {
           this.onRoleAssigned?.(this.serverRole, this.isServerOwner, data);
         }
         this.serverRoster = Boolean(data?.features?.roster);
+        this.serverPolls = Boolean(data?.features?.polls);
         
         // Initialize Mediasoup device with router capabilities
         if (data?.routerRtpCapabilities && !this.device?.loaded) {
@@ -1532,13 +1541,11 @@ export class MathsyMediasoupEngine {
       this.socket.on("unmute:request", handleUnmuteRequest);
       this.socket.on("unmute:request", handleUnmuteRequest);
 
-      // In-meeting signaling: Polls
-      const handlePollUpdate = (polls: Poll[]) => {
-        this.activePolls = polls;
-        this.onPollsChange?.(polls);
-      };
-      this.socket.on("pollUpdate", handlePollUpdate);
-      this.socket.on("poll:update", handlePollUpdate);
+      // In-meeting signaling: the class poll. The server holds it and sends it when the tutor starts
+      // it, on each vote and when it ends ("pollUpdate" carries the same thing for older clients).
+      this.socket.on("poll:update", (poll: unknown) => {
+        if (this.serverPolls) this.onPollUpdate?.(poll);
+      });
 
       // In-meeting signaling: Reactions
       const handleReaction = (reaction: ReactionEvent) => {

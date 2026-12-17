@@ -99,6 +99,7 @@ import { toast } from "sonner";
 import { chatLockNotice } from "./chatLockNotice";
 import { isFromTutor, layoutAfterWhiteboardState, toastBottomOffset } from "./layoutSync";
 import { relayRefusedMessage } from "./serverNotices";
+import { pollFromServer, voteRefusedMessage, pollTooLongMessage } from "./pollSync";
 
 interface MeetingRoomProps {
   meetingCode: string;
@@ -770,6 +771,11 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
   // used to grade votes only when the host ends the poll.
   const pollAnswerKeyRef = useRef<{ pollId: string; correctOptionIndex: number | null } | null>(null);
   const [hasVotedPoll, setHasVotedPoll] = useState(false);
+  // Which poll this page shows now, readable from the server-message handlers.
+  const activePollIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    activePollIdRef.current = activePoll?.id ?? null;
+  }, [activePoll]);
 
   // Floating Reactions State
   const [activeReactions, setActiveReactions] = useState<FloatingReaction[]>([]);
@@ -1097,8 +1103,31 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
       if (typeof roomData?.isChatLocked === "boolean") {
         setIsChatLocked(roomData.isChatLocked);
       }
-      if (roomData?.activePoll) {
-        setActivePoll(roomData.activePoll);
+      // The class poll as the server holds it (none yet: nothing to show). Only from a server that
+      // holds the poll itself: an older one handed out whatever poll any student had sent.
+      const joinedPoll = roomData?.features?.polls ? pollFromServer(roomData?.activePoll) : null;
+      if (joinedPoll) {
+        activePollIdRef.current = joinedPoll.id;
+        setActivePoll(joinedPoll);
+        setHasVotedPoll(roomData?.pollVoted === true);
+        if (joinedPoll.isActive && roomData?.pollVoted !== true && serverRole !== "tutor") {
+          toast.info("A poll is open in this class.", {
+            id: "poll-launch",
+            duration: 10000,
+            action: {
+              label: "Answer",
+              onClick: () => {
+                setIsInfoDrawerOpen(false);
+                setIsSideDrawerOpen(true);
+                setActiveSideTab("polls");
+              },
+            },
+          });
+        }
+      } else if (roomData?.features?.polls) {
+        // The server holds no poll (it was restarted, or the class was ended and started again): one this
+        // page still shows as open can no longer be answered, so it goes. A finished one stays to read.
+        setActivePoll((current) => (current?.isActive ? null : current));
       }
       // Newer media servers remember who may speak, so a refresh or a network drop does not lose it.
       if (
@@ -1374,6 +1403,25 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
     engine.onRelayRefused = (code) => {
       const text = relayRefusedMessage(code);
       if (text) toast.error(text, { id: "relay-refused" });
+    };
+
+    // The class poll: the server sends it when the tutor starts it, on every vote and when it ends.
+    engine.onPollUpdate = (payload) => {
+      const poll = pollFromServer(payload);
+      if (!poll) return;
+      const isNewPoll = activePollIdRef.current !== poll.id;
+      activePollIdRef.current = poll.id;
+      setActivePoll(poll);
+      if (!isNewPoll) return;
+      setHasVotedPoll(false);
+      if (poll.isActive && !isHostRef.current) {
+        // A poll is timed: take the student straight to it, like the tutor's own screen does. The open
+        // panel is the notice - a message on top of it would cover the vote button on a phone.
+        setIsInfoDrawerOpen(false);
+        setIsSideDrawerOpen(true);
+        setActiveSideTab("polls");
+        toast.dismiss("poll-launch");
+      }
     };
 
     // Real-time meeting control signals (mic approval, force mute, cancel request)
@@ -2208,7 +2256,19 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
     pollType: "mcq" | "multi_correct" | "subjective";
     correctOptionIndex?: number | null;
     timerSeconds?: number | null;
-  }) => {
+  }): boolean => {
+    // Returns whether the poll went out: the form is cleared only then, so nothing typed is lost.
+    // The class poll is held by the media server. One that does not do that (an older one) would show
+    // the poll to nobody, so say so instead of "launched".
+    if (!engineRef.current?.serverPolls) {
+      toast.error("Polls are not available right now. Please try again in a moment.", { id: "poll-launch" });
+      return false;
+    }
+    const tooLong = pollTooLongMessage(pollData.question, pollData.options);
+    if (tooLong) {
+      toast.error(tooLong, { id: "poll-launch" });
+      return false;
+    }
     const newPoll: PollItem = {
       id: "poll_" + Date.now(),
       question: pollData.question,
@@ -2227,53 +2287,54 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
       correctOptionIndex: typeof pollData.correctOptionIndex === "number" ? pollData.correctOptionIndex : null,
     };
 
+    activePollIdRef.current = newPoll.id;
     setActivePoll(newPoll);
     setHasVotedPoll(false);
     setIsSideDrawerOpen(true);
     setActiveSideTab("polls");
-    engineRef.current?.emitSignal("poll:update", { ...newPoll, correctOptionIndex: null });
+    // The answer goes along: the server keeps it to itself while the poll is live and still has it when
+    // this page is reloaded before the poll ends (launch is refused above for a server that would pass it on).
+    engineRef.current?.emitSignal("poll:update", newPoll, (answer: any) => {
+      // The server holds the class poll; if it cannot use this one, no student will see it.
+      if (answer?.ok !== false) return;
+      setActivePoll((current) => (current?.id === newPoll.id ? null : current));
+      toast.error("This poll could not be sent to the class. Shorten the question or the options and try again.", {
+        id: "poll-launch",
+      });
+    });
     toast.success("Poll launched to all students!", { id: "poll-launch" });
+    return true;
   };
 
-  // Vote Poll (Broadcasts vote & updates leaderboard)
+  // Vote Poll: only the choice is sent. The server counts it once, names the voter from their own
+  // sign-in and sends the updated poll to the whole class.
   const handleVotePoll = (optionIndex: number) => {
     if (!activePoll || hasVotedPoll) return;
-
-    const currentVotes = { ...activePoll.votes };
-    currentVotes[optionIndex] = (currentVotes[optionIndex] || 0) + 1;
-    // Students don't know the answer while the poll is live; the host grades votes when it ends.
-    const isCorrect =
-      typeof activePoll.correctOptionIndex === "number" ? activePoll.correctOptionIndex === optionIndex : undefined;
-
-    const updatedPoll: PollItem = {
-      ...activePoll,
-      votes: currentVotes,
-      totalVotes: activePoll.totalVotes + 1,
-      voters: [
-        ...activePoll.voters,
-        {
-          userId: myUserId,
-          userName: myName,
-          optionIndex,
-          timestamp: Date.now(),
-          isCorrect,
-        },
-      ],
-    };
-
-    setActivePoll(updatedPoll);
+    if (!engineRef.current?.serverPolls) {
+      toast.error(voteRefusedMessage("REFUSED"), { id: "poll-vote" });
+      return;
+    }
+    const pollId = activePoll.id;
     setHasVotedPoll(true);
-    engineRef.current?.emitSignal("poll:vote", {
-      ...updatedPoll,
-      correctOptionIndex: null,
-      voters: updatedPoll.voters.map(({ isCorrect: _isCorrect, ...voter }) => voter),
+    engineRef.current?.emitSignal("poll:vote", { id: pollId, optionIndex }, (answer: any) => {
+      if (answer?.ok) {
+        toast.success("Vote recorded!", { id: "poll-vote" });
+        return;
+      }
+      const text = voteRefusedMessage(answer?.code);
+      if (answer?.code === "ALREADY_VOTED") {
+        toast.info(text, { id: "poll-vote" });
+        return;
+      }
+      if (activePollIdRef.current === pollId) setHasVotedPoll(false);
+      toast.error(text, { id: "poll-vote" });
     });
-    toast.success("Vote recorded!");
   };
 
   // End Poll (Reveals answers and final scores to all participants)
   const handleEndPoll = () => {
     if (!activePoll) return;
+    const before = activePoll;
     const answerKey =
       pollAnswerKeyRef.current?.pollId === activePoll.id
         ? pollAnswerKeyRef.current.correctOptionIndex
@@ -2288,8 +2349,20 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
       })),
     };
     setActivePoll(endedPoll);
-    engineRef.current?.emitSignal("poll:update", endedPoll);
-    toast.info("Poll ended. Leaderboard revealed to everyone!");
+    toast.info("Poll ended. Leaderboard revealed to everyone!", { id: "poll-end" });
+    if (!engineRef.current?.serverPolls) return;
+    // Only which poll, that it has ended, and the answer: the server holds the votes and marks them. The
+    // whole poll with every voter's name could grow too big for the server to accept.
+    engineRef.current.emitSignal(
+      "poll:update",
+      { id: before.id, isActive: false, correctOptionIndex: answerKey },
+      (answer: any) => {
+        // "BAD_POLL": the server no longer holds this poll, so there is nothing left to end for the class.
+        if (answer?.ok !== false || answer?.code === "BAD_POLL") return;
+        setActivePoll((current) => (current?.id === before.id ? before : current));
+        toast.error("The poll could not be ended for the class. Please try again.", { id: "poll-end" });
+      }
+    );
   };
 
   // Approve speaking request (Host)

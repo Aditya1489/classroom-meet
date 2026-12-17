@@ -88,7 +88,7 @@ interface ClassFeedSidepanelProps {
     pollType: "mcq" | "multi_correct" | "subjective";
     correctOptionIndex?: number | null;
     timerSeconds?: number | null;
-  }) => void;
+  }) => boolean | void;
   onVotePoll: (optionIndex: number) => void;
   onEndPoll: () => void;
   onDismissLeaderboard: () => void;
@@ -174,6 +174,10 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
   const [newCorrectOption, setNewCorrectOption] = useState<number | null>(null);
   const [newTimer, setNewTimer] = useState<number | null>(30);
   const [selectedVoteIndex, setSelectedVoteIndex] = useState<number | null>(null);
+  // A new poll starts with nothing chosen: the choice made in the previous poll must not carry over.
+  useEffect(() => {
+    setSelectedVoteIndex(null);
+  }, [activePoll?.id]);
   const [copiedLink, setCopiedLink] = useState(false);
 
   const handleScroll = () => {
@@ -233,13 +237,15 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
       return;
     }
 
-    onLaunchPoll({
+    const launched = onLaunchPoll({
       question: newQuestion.trim(),
       options: newPollType === "subjective" ? [] : filteredOptions,
       pollType: newPollType,
       correctOptionIndex: newCorrectOption,
       timerSeconds: newTimer,
     });
+    // Not sent (the page said why): keep the form as typed so it can be changed and sent again.
+    if (launched === false) return;
 
     setNewQuestion("");
     setNewOptions(["", ""]);
