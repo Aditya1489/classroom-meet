@@ -51,8 +51,10 @@ export function isUserRoomHost(room: any, user: any): boolean {
   if (user.role === "admin") {
     return true;
   }
-  if (user.isParticipantToken && user.role === "tutor" && user.permissions?.isHost) {
-    return true;
+  // A class token is host only of the one class, in the one organization, it was issued for; its person id
+  // is chosen by that organization, so it is never compared with the class's tutor account.
+  if (user.isParticipantToken) {
+    return isClassTutor(room, user);
   }
   if (room.tutor_id && String(room.tutor_id) === String(userId)) {
     return true;
@@ -74,7 +76,7 @@ roomsRouter.get("/:roomCode/role", authMiddleware, async (req: Request, res: Res
     const user = (req as any).user;
 
     const roomRes = await query(
-      "SELECT id, room_code, title, tutor_id, tutor_name, metadata, is_active, started_at FROM live_classes WHERE room_code = $1",
+      "SELECT id, room_code, title, tutor_id, tutor_name, metadata, is_active, started_at, organization_id FROM live_classes WHERE room_code = $1",
       [sanitizedCode]
     );
 
@@ -96,7 +98,7 @@ roomsRouter.get("/:roomCode/role", authMiddleware, async (req: Request, res: Res
         isOwner = true;
       } else if (room && isUserRoomHost(room, user)) {
         isOwner = true;
-      } else if (sched && String(sched.tutor_id) === String(user.id)) {
+      } else if (sched && !user.isParticipantToken && String(sched.tutor_id) === String(user.id)) {
         isOwner = true;
       }
     }
@@ -473,9 +475,21 @@ roomsRouter.post("/:roomCode/participants", requireAuth, async (req: Request, re
       return res.status(404).json({ error: "Room not found or class has ended" });
     }
 
-    // Determine host status
+    // A class token joins only the class, in the organization, it was issued for. Checked before anything
+    // else, so a token for another class cannot start this one.
+    if (user.isParticipantToken) {
+      if (String(user.room_code || "").trim().toLowerCase() !== sanitizedCode) {
+        return res.status(403).json({ error: "Participant token is not valid for this room" });
+      }
+      if (user.tenant_id && room.organization_id && user.tenant_id !== room.organization_id) {
+        return res.status(403).json({ error: "Participant token tenant does not match room tenant" });
+      }
+    }
+
+    // Determine host status. A scheduled class's tutor is an account; a class token's person id is chosen
+    // by the organization that issued it, so it is never matched against the schedule.
     let isHost = isUserRoomHost(room, user);
-    if (!isHost && user) {
+    if (!isHost && user && !user.isParticipantToken) {
       const sched = await query("SELECT tutor_id FROM class_schedules WHERE room_code = $1", [sanitizedCode]);
       if (sched.rows.length > 0 && String(sched.rows[0].tutor_id) === String(user.id)) {
         isHost = true;
@@ -516,14 +530,6 @@ roomsRouter.post("/:roomCode/participants", requireAuth, async (req: Request, re
     // A user is ONLY a tutor/host if their verified user ID matches the room's tutor_id,
     // or if they present a verified participant token with role: tutor and isHost: true.
     // Client-supplied role and display names containing 'tutor' or 'host' confer ZERO privileges.
-    if (user.isParticipantToken) {
-      if (user.room_code && user.room_code.toLowerCase() !== sanitizedCode) {
-        return res.status(403).json({ error: "Participant token is not valid for this room" });
-      }
-      if (user.tenant_id && room.organization_id && user.tenant_id !== room.organization_id) {
-        return res.status(403).json({ error: "Participant token tenant does not match room tenant" });
-      }
-    }
 
     const role: "tutor" | "student" = isHost ? "tutor" : "student";
     const isUserUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(userId));
@@ -746,7 +752,7 @@ roomsRouter.post("/:roomCode/knock", requireAuth, knockRateLimiter, async (req: 
     }
 
     let isHost = Boolean(user && isUserRoomHost(room, user));
-    if (!isHost && user) {
+    if (!isHost && user && !user.isParticipantToken) {
       const sched = await query("SELECT tutor_id FROM class_schedules WHERE room_code = $1", [sanitizedCode]);
       if (sched.rows.length > 0 && String(sched.rows[0].tutor_id) === String(user.id)) {
         isHost = true;
@@ -981,7 +987,7 @@ roomsRouter.get("/:roomCode/knocks", requireAuth, async (req: Request, res: Resp
     const user = (req as any).user;
 
     const roomRes = await query(
-      "SELECT id, room_code, title, tutor_id, tutor_name, metadata, is_active, started_at FROM live_classes WHERE room_code = $1",
+      "SELECT id, room_code, title, tutor_id, tutor_name, metadata, is_active, started_at, organization_id FROM live_classes WHERE room_code = $1",
       [sanitizedCode]
     );
 
@@ -1102,7 +1108,7 @@ roomsRouter.post("/:roomCode/knock/:knockId/respond", requireAuth, async (req: R
     }
 
     const roomRes = await query(
-      "SELECT id, room_code, title, tutor_id, tutor_name, metadata, is_active, started_at FROM live_classes WHERE room_code = $1",
+      "SELECT id, room_code, title, tutor_id, tutor_name, metadata, is_active, started_at, organization_id FROM live_classes WHERE room_code = $1",
       [sanitizedCode]
     );
 
@@ -1162,7 +1168,7 @@ roomsRouter.post("/:roomCode/knocks/respond-all", requireAuth, async (req: Reque
     }
 
     const roomRes = await query(
-      "SELECT id, room_code, title, tutor_id, tutor_name, metadata, is_active, started_at FROM live_classes WHERE room_code = $1",
+      "SELECT id, room_code, title, tutor_id, tutor_name, metadata, is_active, started_at, organization_id FROM live_classes WHERE room_code = $1",
       [sanitizedCode]
     );
 

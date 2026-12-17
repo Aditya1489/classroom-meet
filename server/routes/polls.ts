@@ -1,6 +1,6 @@
 import { Router, Request, Response } from "express";
 import { query } from "../db";
-import { authorizeRoomAccess, isCurrentSessionParticipant } from "../middleware/roomAuth";
+import { authorizeRoomAccess, isClassTutor, isCurrentSessionParticipant } from "../middleware/roomAuth";
 import { requireAuth } from "./auth";
 import { isUuid, parseNonNegativeInt } from "../services/validation";
 
@@ -292,11 +292,13 @@ pollsRouter.post("/:pollId/end", requireAuth, async (req: Request, res: Response
     }
 
     const room = roomRes.rows[0];
-    const isOwner = Boolean(
-      (room.tutor_id && String(room.tutor_id) === String(user.id)) ||
-      (room.metadata?.tutor_id && String(room.metadata?.tutor_id) === String(user.id)) ||
-      (user.isParticipantToken && user.role === "tutor" && Boolean(user.permissions?.isHost))
-    );
+    // A class token ends polls only in its own class; its person id is never taken as the tutor's account.
+    const isOwner = user.isParticipantToken
+      ? isClassTutor(room, user)
+      : Boolean(
+          (room.tutor_id && String(room.tutor_id) === String(user.id)) ||
+          (room.metadata?.tutor_id && String(room.metadata?.tutor_id) === String(user.id))
+        );
 
     if (!isOwner) {
       return res.status(403).json({ error: "Only the meeting host can end polls", code: "FORBIDDEN_TUTOR_REQUIRED" });
