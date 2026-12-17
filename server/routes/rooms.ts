@@ -557,10 +557,12 @@ roomsRouter.post("/:roomCode/participants", requireAuth, async (req: Request, re
 
     if (isUserUUID) {
       try {
+        // The person id in a class token is chosen by whoever issued it: the row the class records need may be
+        // added, but an account that already has this id is never renamed.
         await query(
           `INSERT INTO users (id, email, full_name, role, auth_provider)
            VALUES ($1, $2, $3, $4, 'google')
-           ON CONFLICT (id) DO UPDATE SET full_name = EXCLUDED.full_name;`,
+           ON CONFLICT (id) DO ${user.isParticipantToken ? "NOTHING" : "UPDATE SET full_name = EXCLUDED.full_name"};`,
           [userId, user.email || `${userId}@mathsy.in`, displayName, role]
         );
         validUserId = userId;
@@ -701,7 +703,7 @@ roomsRouter.post("/:roomCode/knock", requireAuth, knockRateLimiter, async (req: 
     const user = (req as any).user;
 
     let roomRes = await query(
-      "SELECT id, room_code, title, tutor_id, tutor_name, metadata, is_active, ended_at, started_at FROM live_classes WHERE room_code = $1",
+      "SELECT id, room_code, title, tutor_id, tutor_name, metadata, is_active, ended_at, started_at, organization_id FROM live_classes WHERE room_code = $1",
       [sanitizedCode]
     );
 
@@ -722,7 +724,7 @@ roomsRouter.post("/:roomCode/knock", requireAuth, knockRateLimiter, async (req: 
           [sanitizedCode, s.title, s.tutor_id, JSON.stringify({ isScheduled: true, scheduledAt: s.scheduled_at })]
         );
         roomRes = await query(
-          "SELECT id, room_code, title, tutor_id, tutor_name, metadata, is_active, ended_at, started_at FROM live_classes WHERE room_code = $1",
+          "SELECT id, room_code, title, tutor_id, tutor_name, metadata, is_active, ended_at, started_at, organization_id FROM live_classes WHERE room_code = $1",
           [sanitizedCode]
         );
         room = roomRes.rows[0];
@@ -731,6 +733,16 @@ roomsRouter.post("/:roomCode/knock", requireAuth, knockRateLimiter, async (req: 
 
     if (!room) {
       return res.status(404).json({ error: "Class room does not exist", code: "ROOM_NOT_FOUND" });
+    }
+
+    // A class token knocks only on its own class, as when joining.
+    if (user?.isParticipantToken) {
+      if (String(user.room_code || "").trim().toLowerCase() !== sanitizedCode) {
+        return res.status(403).json({ error: "Participant token is not valid for this room" });
+      }
+      if (user.tenant_id && room.organization_id && String(user.tenant_id) !== String(room.organization_id)) {
+        return res.status(403).json({ error: "Participant token tenant does not match room tenant" });
+      }
     }
 
     let isHost = Boolean(user && isUserRoomHost(room, user));
@@ -760,10 +772,11 @@ roomsRouter.post("/:roomCode/knock", requireAuth, knockRateLimiter, async (req: 
 
     if (isUserUUID) {
       try {
+        // As in joining: a class token never renames an account that already has its person id.
         await query(
           `INSERT INTO users (id, email, full_name, role, auth_provider)
            VALUES ($1, $2, $3, $4, 'google')
-           ON CONFLICT (id) DO UPDATE SET full_name = EXCLUDED.full_name;`,
+           ON CONFLICT (id) DO ${user.isParticipantToken ? "NOTHING" : "UPDATE SET full_name = EXCLUDED.full_name"};`,
           [userId, email || `${userId}@mathsy.in`, displayName, role]
         );
         validUserId = userId;
