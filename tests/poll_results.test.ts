@@ -5,6 +5,7 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import jwt from "jsonwebtoken";
+import { randomUUID } from "node:crypto";
 import { query, pool } from "../server/db";
 import { issueParticipantToken } from "../server/services/participantTokenService";
 
@@ -12,15 +13,20 @@ const JWT_SECRET = process.env.JWT_SECRET || "mathsy_meet_jwt_secret_dev_key_202
 const API_BASE = process.env.API_BASE || "http://localhost:5001/api";
 
 const suffix = Math.random().toString(36).slice(2, 7);
-const tutorA = { id: "5a5a5a5a-0000-4000-8000-00000000000a", email: `pollres-tutor-a-${suffix}@test.local` };
-const tutorB = { id: "5a5a5a5a-0000-4000-8000-00000000000b", email: `pollres-tutor-b-${suffix}@test.local` };
-const student = { id: "5a5a5a5a-0000-4000-8000-00000000000c", email: `pollres-student-${suffix}@test.local` };
+// New ids every run: the per-person rate limits live in the backend process and would otherwise carry
+// over from a run a minute earlier.
+const tutorA = { id: randomUUID(), email: `pollres-tutor-a-${suffix}@test.local` };
+const tutorB = { id: randomUUID(), email: `pollres-tutor-b-${suffix}@test.local` };
+const student = { id: randomUUID(), email: `pollres-student-${suffix}@test.local` };
+// Floods its own class in PR-15. A separate tutor, so the flood does not also use up tutor A's per-person
+// allowance (300 saves a minute) that the tests after it need: on a fast machine all of it falls in one minute.
+const tutorR = { id: randomUUID(), email: `pollres-tutor-r-${suffix}@test.local` };
 
 const roomA = `pr-${suffix}-a`; // tutor A's class
 const roomB = `pr-${suffix}-b`; // tutor B's class
 const roomEnded = `pr-${suffix}-e`; // tutor A's class that has ended
 const roomCap = `pr-${suffix}-c`; // tutor A's class that has many saved polls
-const roomRate = `pr-${suffix}-r`; // tutor A's class for the rate limit
+const roomRate = `pr-${suffix}-r`; // tutor R's class for the rate limit
 const roomOrg = `pr-${suffix}-o`; // an organization's class (participant tokens)
 const roomOrg2 = `pr-${suffix}-p`; // another class of the same organization
 const roomFirstParty = `pr-${suffix}-f`; // tutor A's class kept under Mathsy's own (first-party) organization
@@ -36,6 +42,7 @@ const sign = (u: { id: string; email: string }, role: string, name: string) =>
 
 let tokenA = "";
 let tokenB = "";
+let tokenR = "";
 let tokenStudent = "";
 
 const url = (room: string, pollId?: string) =>
@@ -82,6 +89,7 @@ describe("Saved class poll results", () => {
       [tutorA, "tutor", "Tutor A"],
       [tutorB, "tutor", "Tutor B"],
       [student, "student", "Asha"],
+      [tutorR, "tutor", "Tutor R"],
     ] as const) {
       await query(
         `INSERT INTO users (id, email, full_name, role, onboarding_completed) VALUES ($1, $2, $3, $4, TRUE)
@@ -109,7 +117,7 @@ describe("Saved class poll results", () => {
       [roomB, tutorB.id, true, null, null],
       [roomEnded, tutorA.id, false, null, 1],
       [roomCap, tutorA.id, true, null, null],
-      [roomRate, tutorA.id, true, null, null],
+      [roomRate, tutorR.id, true, null, null],
       [roomOrg, null, true, orgId, null],
       [roomOrg2, null, true, orgId, null],
       [roomFirstParty, tutorA.id, true, FIRST_PARTY_ORG, null],
@@ -130,6 +138,7 @@ describe("Saved class poll results", () => {
     );
     tokenA = sign(tutorA, "tutor", "Tutor A");
     tokenB = sign(tutorB, "tutor", "Tutor B");
+    tokenR = sign(tutorR, "tutor", "Tutor R");
     tokenStudent = sign(student, "student", "Asha");
   });
 
@@ -139,7 +148,7 @@ describe("Saved class poll results", () => {
     await query(`DELETE FROM room_participants WHERE room_code = ANY($1);`, [codes]);
     await query(`DELETE FROM live_classes WHERE room_code = ANY($1);`, [codes]);
     await query(`DELETE FROM organizations WHERE id = ANY($1);`, [[orgId, otherOrgId]]);
-    await query(`DELETE FROM users WHERE id = ANY($1);`, [[tutorA.id, tutorB.id, student.id]]);
+    await query(`DELETE FROM users WHERE id = ANY($1);`, [[tutorA.id, tutorB.id, student.id, tutorR.id]]);
     await pool.end();
   });
 
@@ -308,7 +317,7 @@ describe("Saved class poll results", () => {
       [roomA]
     );
     assert.equal(outsiderRow.rows[0].user_id, null, "an account that was not in the class is not linked to the vote");
-    const unknownUuid = "5a5a5a5a-0000-4000-8000-0000000000ff";
+    const unknownUuid = randomUUID();
     assert.equal(
       (await put(roomA, "poll_ghost", goodPoll({ voters: [{ userId: unknownUuid, userName: "Ghost", optionIndex: 0 }] }), tokenA)).status,
       200,
@@ -377,7 +386,7 @@ describe("Saved class poll results", () => {
 
   it("PR-15: saving is limited per class to stop a flood", async () => {
     const codes: number[] = [];
-    for (let i = 0; i < 125; i++) codes.push((await put(roomRate, `poll_r${i % 3}`, goodPoll(), tokenA)).status);
+    for (let i = 0; i < 125; i++) codes.push((await put(roomRate, `poll_r${i % 3}`, goodPoll(), tokenR)).status);
     assert.ok(codes.slice(0, 100).every((c) => c === 200), "normal saving is not limited");
     assert.ok(codes.includes(429), "a flood is limited");
     assert.equal((await put(roomA, "poll_1001", goodPoll(), tokenA)).status, 200, "other classes are not affected");
