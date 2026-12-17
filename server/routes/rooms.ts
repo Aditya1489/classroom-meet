@@ -3,7 +3,7 @@ import crypto from "crypto";
 import { query } from "../db";
 import { requireAuth, authMiddleware } from "./auth";
 import { getChatCollection, getSessionsCollection } from "../db/mongo";
-import { invalidateRoomCache, authorizeRoomAccess, isClassTutor } from "../middleware/roomAuth";
+import { invalidateRoomCache, authorizeRoomAccess, isClassTutor, mayManageExistingClass } from "../middleware/roomAuth";
 import { isUuid } from "../services/validation";
 import { issueParticipantToken } from "../services/participantTokenService";
 import { createRateLimiter, InMemorySlidingWindowStore } from "../middleware/rateLimiter";
@@ -220,15 +220,13 @@ roomsRouter.post("/:roomCode/reactivate", requireAuth, async (req: Request, res:
     }
 
     const room = roomRes.rows[0];
-    const existingTutorId = room.tutor_id || room.metadata?.tutor_id;
-    if (existingTutorId && String(existingTutorId) !== String(user.id)) {
-      const userTenantId = user.tenant_id || user.organization_id;
-      if (!room.organization_id || !userTenantId || String(room.organization_id) !== String(userTenantId)) {
-        return res.status(403).json({ error: "Unauthorized: Only the room tutor or host organization can reactivate this meeting", code: "NOT_ROOM_OWNER" });
-      }
+    if (!mayManageExistingClass(room, user)) {
+      return res.status(403).json({ error: "Unauthorized: Only the room tutor or host organization can reactivate this meeting", code: "NOT_ROOM_OWNER" });
     }
 
     const newSessionId = crypto.randomUUID();
+    // Only a Mathsy account becomes the class's tutor; a partner's host token is not an account here.
+    const accountId = !user.isParticipantToken && isUuid(String(user.id || "")) ? String(user.id) : null;
     const updateRes = await query(
       `UPDATE live_classes
        SET is_active = TRUE, ended_at = NULL, started_at = NOW(),
@@ -237,7 +235,7 @@ roomsRouter.post("/:roomCode/reactivate", requireAuth, async (req: Request, res:
            metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{session_id}', to_jsonb($2::text))
        WHERE id = $1
        RETURNING id, room_code, title, tutor_id, tutor_name, is_active, metadata;`,
-      [room.id, newSessionId, user.id, user.full_name || user.name || "Tutor"]
+      [room.id, newSessionId, accountId, user.full_name || user.name || "Tutor"]
     );
 
     // Invalidate stale admitted knocks and aged pending knocks from prior sessions so new session requires fresh admission.
@@ -310,25 +308,23 @@ roomsRouter.post("/", requireAuth, async (req: Request, res: Response) => {
       });
     }
 
+    // A class token is issued for one class; it cannot open or create any other.
+    if (user.isParticipantToken && String(user.room_code || "").trim().toLowerCase() !== finalRoomCode) {
+      return res.status(403).json({ error: "Unauthorized: this class token is for another class", code: "TOKEN_ROOM_MISMATCH" });
+    }
+
     const roomTitle = (title && typeof title === "string" && title.trim().length > 0)
       ? title.trim()
       : `Class ${finalRoomCode}`;
 
     // Verify ownership if room already exists
     const existingRoomRes = await query(
-      "SELECT id, tutor_id, organization_id, metadata, is_active FROM live_classes WHERE room_code = $1",
+      "SELECT id, room_code, tutor_id, organization_id, metadata, is_active FROM live_classes WHERE room_code = $1",
       [finalRoomCode]
     );
 
-    if (existingRoomRes.rows.length > 0) {
-      const existing = existingRoomRes.rows[0];
-      const existingTutorId = existing.tutor_id || existing.metadata?.tutor_id;
-      if (existingTutorId && String(existingTutorId) !== String(user.id)) {
-        const userTenantId = user.tenant_id || user.organization_id;
-        if (!existing.organization_id || !userTenantId || String(existing.organization_id) !== String(userTenantId)) {
-          return res.status(403).json({ error: "Unauthorized: only the room owner can update this meeting" });
-        }
-      }
+    if (existingRoomRes.rows.length > 0 && !mayManageExistingClass(existingRoomRes.rows[0], user)) {
+      return res.status(403).json({ error: "Unauthorized: only the room owner can update this meeting" });
     }
 
     // Verify ownership if class schedule exists
@@ -343,7 +339,11 @@ roomsRouter.post("/", requireAuth, async (req: Request, res: Response) => {
       }
     }
 
-    const isTutorUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(user.id));
+    // Only a Mathsy account is written down as the tutor (and its name refreshed). The person id in a class
+    // token is chosen by whoever issued it; it must never create or rename an account.
+    const isTutorUUID =
+      !user.isParticipantToken &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(user.id));
     let validTutorId: string | null = null;
 
     if (isTutorUUID) {
@@ -1197,7 +1197,7 @@ roomsRouter.post("/:roomCode/end", requireAuth, async (req: Request, res: Respon
     const user = (req as any).user;
 
     const roomRes = await query(
-      "SELECT id, tutor_id, metadata FROM live_classes WHERE room_code = $1",
+      "SELECT id, room_code, tutor_id, organization_id, metadata FROM live_classes WHERE room_code = $1",
       [sanitizedCode]
     );
 
@@ -1205,7 +1205,12 @@ roomsRouter.post("/:roomCode/end", requireAuth, async (req: Request, res: Respon
       return res.status(404).json({ error: "Room not found" });
     }
 
-    if (roomRes.rows[0].tutor_id !== user.id) {
+    // An account: the class's tutor, as before. A class token: the host token of this very class, of its own
+    // organization. The person id inside a token is chosen by whoever issued it, so it is not compared with tutor_id.
+    const mayEnd = user.isParticipantToken
+      ? isClassTutor(roomRes.rows[0], user)
+      : roomRes.rows[0].tutor_id === user.id;
+    if (!mayEnd) {
       return res.status(403).json({ error: "Only the meeting host can end the meeting" });
     }
 

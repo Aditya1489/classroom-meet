@@ -21,6 +21,31 @@ export function sanitizeRoomCode(code: any): string {
 const FIRST_PARTY_ORG_ID = "00000000-0000-0000-0000-000000000001";
 
 /**
+ * Whether the signed-in user may open, update or reopen a class that already exists (class create and
+ * reactivate). An account: its owner, as before. A class token: only one for this class, of its organization. A class with no owner
+ * that belongs to a partner organization (made through its API) is that organization's alone: nobody
+ * from outside it may claim it by having their id written on it. An unowned Mathsy class is as before.
+ */
+export function mayManageExistingClass(room: any, user: any): boolean {
+  if (!room || !user) return false;
+  if (user.isParticipantToken) {
+    // A class token counts only for its own class, in that class's organization. The person id inside it
+    // is chosen by whoever issued the token, so matching it against the class's recorded owner proves nothing.
+    const tokenRoom = typeof user.room_code === "string" ? user.room_code.trim().toLowerCase() : "";
+    if (!tokenRoom || tokenRoom !== String(room.room_code || "").toLowerCase()) return false;
+    return Boolean(user.tenant_id && room.organization_id && String(user.tenant_id) === String(room.organization_id));
+  }
+  const userTenant = user.tenant_id || user.organization_id;
+  const sameOrganization = Boolean(
+    room.organization_id && userTenant && String(room.organization_id) === String(userTenant)
+  );
+  const owner = room.tutor_id || room.metadata?.tutor_id;
+  if (owner) return String(owner) === String(user.id) || sameOrganization;
+  const partnerClass = Boolean(room.organization_id) && String(room.organization_id) !== FIRST_PARTY_ORG_ID;
+  return partnerClass ? sameOrganization : true;
+}
+
+/**
  * Whether the signed-in user is this class's own tutor: the account that owns the class, or a host
  * participant token issued for this very class in the class's organization. Unlike the general host
  * check, a host token of one class gives nothing in another. `room` needs room_code, tutor_id, metadata
