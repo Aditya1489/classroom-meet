@@ -4,9 +4,14 @@ import crypto from "node:crypto";
 import http from "node:http";
 import jwt from "jsonwebtoken";
 import { pool, query } from "../server/db";
-import { app } from "../server/index";
 import { createApiKey } from "../server/services/apiKeyService";
 import { verifyParticipantToken } from "../server/services/participantTokenService";
+import { assertLocalDatabase } from "./localDatabaseGuard";
+
+// This suite makes organizations, API keys, SSO settings and an account. On 2026-11-13 it ran against the
+// production database and left all of that behind. So it refuses any database that is not on this machine,
+// loads the app only after that check, and removes everything it made when it finishes.
+assertLocalDatabase(pool, "organization_sso_phase9");
 
 // ============================================================================
 // PHASE 9: ORGANIZATION-BASED SSO & AUTOMATIC USER PROVISIONING TEST SUITE
@@ -30,6 +35,9 @@ describe("Phase 9: Organization SSO & Automatic User Provisioning Suite", () => 
   let roomCodeB: string;
 
   before(async () => {
+    assertLocalDatabase(pool, "organization_sso_phase9");
+    const { app } = await import("../server/index");
+
     // 1. Start ephemeral HTTP server on dynamic port
     await new Promise<void>((resolve) => {
       server = http.createServer(app);
@@ -122,7 +130,33 @@ describe("Phase 9: Organization SSO & Automatic User Provisioning Suite", () => 
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-    await pool.end();
+    try {
+      const orgIds = [orgAId, orgBId].filter(Boolean);
+      const roomCodes = [roomCodeA, roomCodeB].filter(Boolean);
+      if (roomCodes.length) {
+        await query(`DELETE FROM sso_launch_tokens WHERE room_code = ANY($1::text[]);`, [roomCodes]);
+        await query(`DELETE FROM live_classes WHERE room_code = ANY($1::text[]);`, [roomCodes]);
+      }
+      if (orgIds.length) {
+        for (const table of [
+          "sso_launch_tokens",
+          "organization_sso_users",
+          "organization_sso_domains",
+          "organization_sso_configs",
+          "api_key_audit_logs",
+          "api_keys",
+          "organization_members",
+        ]) {
+          await query(`DELETE FROM ${table} WHERE organization_id = ANY($1::uuid[]);`, [orgIds]);
+        }
+        await query(`DELETE FROM organizations WHERE id = ANY($1::uuid[]);`, [orgIds]);
+      }
+      if (ownerAId) {
+        await query(`DELETE FROM users WHERE id = $1;`, [ownerAId]);
+      }
+    } finally {
+      await pool.end();
+    }
     setTimeout(() => process.exit(0), 100).unref();
   });
 

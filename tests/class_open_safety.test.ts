@@ -14,11 +14,10 @@ import jwt from "jsonwebtoken";
 import { query, pool } from "../server/db";
 import { createApiKey } from "../server/services/apiKeyService";
 import { issueParticipantToken } from "../server/services/participantTokenService";
+import { assertLocalDatabase } from "./localDatabaseGuard";
 
 // This file makes accounts, an organization and API keys: never against anything but a local database.
-if (!/@(localhost|127\.0\.0\.1)[:/]/.test(process.env.DATABASE_URL || "")) {
-  throw new Error("class_open_safety tests run only against a local DATABASE_URL");
-}
+assertLocalDatabase(pool, "class_open_safety");
 
 const JWT_SECRET = process.env.JWT_SECRET || "mathsy_meet_jwt_secret_dev_key_2026";
 const API_BASE = process.env.API_BASE || "http://localhost:5001/api";
