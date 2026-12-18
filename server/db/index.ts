@@ -4,6 +4,7 @@ import path from "path";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
+import { isLocalDatabaseUrl, isTestRun } from "./localDatabase";
 
 dotenv.config({ path: [".env.local", ".env"] });
 
@@ -18,6 +19,15 @@ const connectionString =
   process.env.POSTGRES_URL ||
   process.env.POSTGRES_URL_NON_POOLING ||
   "postgresql://postgres:meet24@localhost:5432/mathsy_meet";
+
+// Tests create and delete accounts, organizations and API keys, and `.env.local` can point at the production
+// database. A test process that did not set a local DATABASE_URL would write there (it happened on 2026-11-13
+// and 2026-12-17), so refuse before any connection is made. The URL itself is never printed.
+if (isTestRun() && !isLocalDatabaseUrl(connectionString)) {
+  throw new Error(
+    "Tests run only against a local database. Set DATABASE_URL to a localhost database (for example postgresql://postgres:<password>@localhost:5432/mathsy_meet) before running them."
+  );
+}
 
 const isLocalhost = connectionString.includes("localhost") || connectionString.includes("127.0.0.1");
 
