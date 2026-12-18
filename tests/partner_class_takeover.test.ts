@@ -164,7 +164,13 @@ describe("Partner classes cannot be taken over", () => {
   });
 
   it("TK-07: a class token whose person id copies the class's recorded owner still gets nothing", async () => {
-    // TK-04 left the partner's own host id written on partnerOwn.
+    // Opening a class no longer writes a class token's person id on it, but classes opened before still
+    // carry their partner host's id: put one on partnerOwn the way the older code did.
+    assert.equal("tutor_id" in (await row(partnerOwn)).metadata, false, "TK-04 wrote no host id on the class");
+    await query(`UPDATE live_classes SET metadata = metadata || jsonb_build_object('tutor_id', $2::text) WHERE room_code = $1;`, [
+      partnerOwn,
+      `host-${partnerOwn}`,
+    ]);
     const recorded = (await row(partnerOwn)).metadata.tutor_id;
     assert.ok(recorded, "the partner class has a recorded host id");
     const beforePartner = await row(partnerOwn);
@@ -192,7 +198,7 @@ describe("Partner classes cannot be taken over", () => {
     const name = async (id: string) => (await query(`SELECT full_name FROM users WHERE id = $1;`, [id])).rows[0]?.full_name;
     const ownerName = await name(owner.id);
     const r = await call("POST", "/rooms", hostToken(otherOrg, tokenNew, owner.id), { room_code: tokenNew, is_active: true });
-    assert.ok([200, 403].includes(r.status), JSON.stringify(r.json));
+    assert.ok([200, 403, 404].includes(r.status), JSON.stringify(r.json));
     assert.equal(await name(owner.id), ownerName, "the account's name is unchanged");
     if (r.status === 200) assert.equal((await row(tokenNew)).tutor_id, null, "no account is written down as its tutor");
     await call("POST", "/rooms", hostToken(otherOrg, tokenNew2, madeUp), { room_code: tokenNew2, is_active: true });

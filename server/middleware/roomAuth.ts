@@ -46,6 +46,35 @@ export function mayManageExistingClass(room: any, user: any): boolean {
 }
 
 /**
+ * The owner fields of a class as read for a permission decision, as parameters for `ownerUnchangedSql`. A
+ * change that carries both applies only if nobody changed the class's owner or organization since then.
+ */
+export function ownerSnapshot(room: any): [string | null, string | null, string | null] {
+  const meta = room?.metadata;
+  const hasMetaOwner =
+    meta && typeof meta === "object" && !Array.isArray(meta) && Object.prototype.hasOwnProperty.call(meta, "tutor_id");
+  return [room?.tutor_id ?? null, room?.organization_id ?? null, hasMetaOwner ? JSON.stringify(meta.tutor_id) : null];
+}
+
+/** SQL condition for `ownerSnapshot`'s three values at placeholders $first, $first+1 and $first+2. */
+export function ownerUnchangedSql(first: number): string {
+  return `tutor_id IS NOT DISTINCT FROM $${first}::uuid
+         AND organization_id IS NOT DISTINCT FROM $${first + 1}::uuid
+         AND (metadata->'tutor_id') IS NOT DISTINCT FROM $${first + 2}::jsonb`;
+}
+
+/** A class's metadata as an object (an odd non-object value counts as empty), for merging new keys into. */
+export const CLASS_METADATA_OBJECT_SQL = "(CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)";
+
+/**
+ * SQL for a class's metadata in a new session: its own keys kept (a partner's settings, for one), with the
+ * new session id from placeholder $param, chat unlocked, nothing pinned and the whiteboard closed.
+ */
+export function freshSessionMetadataSql(param: number): string {
+  return `${CLASS_METADATA_OBJECT_SQL} || jsonb_build_object('session_id', $${param}::text, 'is_chat_locked', false, 'pinned_message', NULL::jsonb, 'is_whiteboard_open', false)`;
+}
+
+/**
  * Whether the signed-in user is this class's own tutor: the account that owns the class, or a host
  * participant token issued for this very class in the class's organization. Unlike the general host
  * check, a host token of one class gives nothing in another. `room` needs room_code, tutor_id, metadata

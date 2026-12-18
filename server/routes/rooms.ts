@@ -3,7 +3,16 @@ import crypto from "crypto";
 import { query } from "../db";
 import { requireAuth, authMiddleware } from "./auth";
 import { getChatCollection, getSessionsCollection } from "../db/mongo";
-import { invalidateRoomCache, authorizeRoomAccess, isClassTutor, mayManageExistingClass } from "../middleware/roomAuth";
+import {
+  invalidateRoomCache,
+  authorizeRoomAccess,
+  isClassTutor,
+  mayManageExistingClass,
+  ownerSnapshot,
+  ownerUnchangedSql,
+  CLASS_METADATA_OBJECT_SQL,
+  freshSessionMetadataSql,
+} from "../middleware/roomAuth";
 import { isUuid } from "../services/validation";
 import { issueParticipantToken } from "../services/participantTokenService";
 import { createRateLimiter, InMemorySlidingWindowStore } from "../middleware/rateLimiter";
@@ -212,33 +221,57 @@ roomsRouter.post("/:roomCode/reactivate", requireAuth, async (req: Request, res:
     const { roomCode } = req.params;
     const sanitizedCode = sanitizeCode(roomCode);
 
-    const roomRes = await query(
-      "SELECT id, room_code, title, tutor_id, tutor_name, organization_id, metadata, is_active FROM live_classes WHERE room_code = $1;",
-      [sanitizedCode]
-    );
+    const roomSelect =
+      "SELECT id, room_code, title, tutor_id, tutor_name, organization_id, metadata, is_active FROM live_classes WHERE room_code = $1;";
+    const roomRes = await query(roomSelect, [sanitizedCode]);
 
     if (roomRes.rows.length === 0) {
       return res.status(404).json({ error: "Room not found", code: "ROOM_NOT_FOUND" });
     }
 
-    const room = roomRes.rows[0];
+    let room = roomRes.rows[0];
+    const notOwner = () =>
+      res.status(403).json({ error: "Unauthorized: Only the room tutor or host organization can reactivate this meeting", code: "NOT_ROOM_OWNER" });
     if (!mayManageExistingClass(room, user)) {
-      return res.status(403).json({ error: "Unauthorized: Only the room tutor or host organization can reactivate this meeting", code: "NOT_ROOM_OWNER" });
+      return notOwner();
     }
 
     const newSessionId = crypto.randomUUID();
     // Only a Mathsy account becomes the class's tutor; a partner's host token is not an account here.
     const accountId = !user.isParticipantToken && isUuid(String(user.id || "")) ? String(user.id) : null;
-    const updateRes = await query(
-      `UPDATE live_classes
-       SET is_active = TRUE, ended_at = NULL, started_at = NOW(),
-           tutor_id = COALESCE(tutor_id, $3),
-           tutor_name = COALESCE(tutor_name, $4),
-           metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{session_id}', to_jsonb($2::text))
-       WHERE id = $1
-       RETURNING id, room_code, title, tutor_id, tutor_name, is_active, metadata;`,
-      [room.id, newSessionId, accountId, user.full_name || user.name || "Tutor"]
-    );
+    // An ended class reopens as a new session: chat unlocked, nothing pinned, whiteboard closed; its own
+    // settings are kept. A class that is still running (the host coming back in through the lobby) keeps
+    // its chat lock, pin and whiteboard as they are. The change applies only if nobody changed the class's
+    // owner since the check above; if someone did, decide once more on the class as it is now.
+    let updateRes: any = null;
+    for (let attempt = 0; attempt < 2 && !updateRes?.rows.length; attempt++) {
+      if (attempt > 0) {
+        room = (await query(roomSelect, [sanitizedCode])).rows[0];
+        if (!room) {
+          return res.status(404).json({ error: "Room not found", code: "ROOM_NOT_FOUND" });
+        }
+        if (!mayManageExistingClass(room, user)) {
+          return notOwner();
+        }
+      }
+      updateRes = await query(
+        `UPDATE live_classes
+         SET is_active = TRUE, ended_at = NULL, started_at = NOW(),
+             tutor_id = COALESCE(tutor_id, $3),
+             tutor_name = COALESCE(tutor_name, $4),
+             metadata = CASE
+               WHEN is_active THEN jsonb_set(COALESCE(metadata, '{}'::jsonb), '{session_id}', to_jsonb($2::text))
+               ELSE ${freshSessionMetadataSql(2)}
+             END
+         WHERE id = $1
+           AND ${ownerUnchangedSql(5)}
+         RETURNING id, room_code, title, tutor_id, tutor_name, is_active, metadata;`,
+        [room.id, newSessionId, accountId, user.full_name || user.name || "Tutor", ...ownerSnapshot(room)]
+      );
+    }
+    if (!updateRes?.rows.length) {
+      return res.status(409).json({ error: "This class changed while it was being reopened. Please try again.", code: "ROOM_CHANGED" });
+    }
 
     // Invalidate stale admitted knocks and aged pending knocks from prior sessions so new session requires fresh admission.
     // Preserve fresh pending knocks (created within last 15 minutes) from students waiting in lobby.
@@ -320,13 +353,18 @@ roomsRouter.post("/", requireAuth, async (req: Request, res: Response) => {
       : `Class ${finalRoomCode}`;
 
     // Verify ownership if room already exists
-    const existingRoomRes = await query(
-      "SELECT id, room_code, tutor_id, organization_id, metadata, is_active FROM live_classes WHERE room_code = $1",
-      [finalRoomCode]
-    );
+    const roomSelect = "SELECT id, room_code, tutor_id, organization_id, metadata, is_active FROM live_classes WHERE room_code = $1";
+    let existingRoom = (await query(roomSelect, [finalRoomCode])).rows[0] || null;
+    const notOwner = () => res.status(403).json({ error: "Unauthorized: only the room owner can update this meeting" });
 
-    if (existingRoomRes.rows.length > 0 && !mayManageExistingClass(existingRoomRes.rows[0], user)) {
-      return res.status(403).json({ error: "Unauthorized: only the room owner can update this meeting" });
+    if (existingRoom && !mayManageExistingClass(existingRoom, user)) {
+      return notOwner();
+    }
+    // A class token is issued for a class its organization has already made; it does not make classes.
+    const noSuchClass = () =>
+      res.status(404).json({ error: "This class does not exist. A class link can only open the class it was made for.", code: "ROOM_NOT_FOUND" });
+    if (!existingRoom && user.isParticipantToken) {
+      return noSuchClass();
     }
 
     // Verify ownership if class schedule exists
@@ -364,38 +402,82 @@ roomsRouter.post("/", requireAuth, async (req: Request, res: Response) => {
     }
 
     const sessionId = crypto.randomUUID();
+    // Keys the request may set. Who the class's tutor is, and where the class came from (stamped by the
+    // partner API when it made the class), are not the opener's to choose.
+    const requestMeta: Record<string, any> =
+      typeof metadata === "object" && metadata !== null && !Array.isArray(metadata) ? { ...metadata } : {};
+    delete requestMeta.tutor_id;
+    delete requestMeta.environment;
+    delete requestMeta.created_via;
+    // A fresh session: chat unlocked, nothing pinned, whiteboard closed. Only a Mathsy account is written
+    // down as the class's tutor; the person id in a class token is chosen by whoever issued it.
     const metaObj = {
-      ...(typeof metadata === "object" && metadata !== null ? metadata : {}),
-      tutor_id: user.id,
+      ...requestMeta,
+      ...(isTutorUUID ? { tutor_id: user.id } : {}),
       session_id: sessionId,
       is_chat_locked: false,
       pinned_message: null,
+      is_whiteboard_open: false,
     };
 
-    const upsertSql = `
-      INSERT INTO live_classes (room_code, title, tutor_id, tutor_name, is_active, is_live_streaming, metadata, started_at, ended_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NULL)
-      ON CONFLICT (room_code) DO UPDATE SET
-        title = EXCLUDED.title,
-        tutor_id = COALESCE(live_classes.tutor_id, EXCLUDED.tutor_id),
-        tutor_name = COALESCE(live_classes.tutor_name, EXCLUDED.tutor_name),
-        is_active = EXCLUDED.is_active,
-        ended_at = CASE WHEN EXCLUDED.is_active THEN NULL ELSE live_classes.ended_at END,
-        started_at = CASE WHEN EXCLUDED.is_active AND live_classes.is_active = FALSE THEN NOW() ELSE live_classes.started_at END,
-        is_live_streaming = EXCLUDED.is_live_streaming,
-        metadata = EXCLUDED.metadata
-      RETURNING id, room_code, title, tutor_id, tutor_name, is_active, is_live_streaming, metadata, created_at;
-    `;
-
-    const result = await query(upsertSql, [
-      finalRoomCode,
-      roomTitle,
-      validTutorId,
-      user.full_name || user.name || "Tutor",
-      is_active,
-      is_live_streaming,
-      JSON.stringify(metaObj),
-    ]);
+    const returning = "RETURNING id, room_code, title, tutor_id, tutor_name, is_active, is_live_streaming, metadata, created_at";
+    const tutorName = user.full_name || user.name || "Tutor";
+    let savedRoom: any = null;
+    // Save, changing only the class that was checked, and only if nobody changed its owner or organization
+    // since (or made a class with this code meanwhile). If someone did, decide once more on the class as it
+    // is now - a student's join can make the row of a scheduled class at the very moment its tutor opens it.
+    for (let attempt = 0; attempt < 2 && !savedRoom; attempt++) {
+      if (attempt > 0) {
+        existingRoom = (await query(roomSelect, [finalRoomCode])).rows[0] || null;
+        if (existingRoom && !mayManageExistingClass(existingRoom, user)) {
+          return notOwner();
+        }
+        if (!existingRoom && user.isParticipantToken) {
+          return noSuchClass();
+        }
+      }
+      if (existingRoom) {
+        // The class's own metadata (a partner's settings, for one) is kept; the request's keys go on top.
+        const updated = await query(
+          `UPDATE live_classes SET
+             title = $2,
+             tutor_id = COALESCE(tutor_id, $3::uuid),
+             tutor_name = COALESCE(tutor_name, $4),
+             is_active = $5::boolean,
+             ended_at = CASE WHEN $5::boolean THEN NULL ELSE ended_at END,
+             started_at = CASE WHEN $5::boolean AND is_active = FALSE THEN NOW() ELSE started_at END,
+             is_live_streaming = $6::boolean,
+             metadata = ${CLASS_METADATA_OBJECT_SQL} || $7::jsonb
+           WHERE id = $1
+             AND ${ownerUnchangedSql(8)}
+           ${returning};`,
+          [
+            existingRoom.id,
+            roomTitle,
+            validTutorId,
+            tutorName,
+            is_active,
+            is_live_streaming,
+            JSON.stringify(metaObj),
+            ...ownerSnapshot(existingRoom),
+          ]
+        );
+        savedRoom = updated.rows[0] || null;
+      } else {
+        // A new class. If someone else made a class with this code a moment ago, theirs stays as it is.
+        const inserted = await query(
+          `INSERT INTO live_classes (room_code, title, tutor_id, tutor_name, is_active, is_live_streaming, metadata, started_at, ended_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NULL)
+           ON CONFLICT (room_code) DO NOTHING
+           ${returning};`,
+          [finalRoomCode, roomTitle, validTutorId, tutorName, is_active, is_live_streaming, JSON.stringify(metaObj)]
+        );
+        savedRoom = inserted.rows[0] || null;
+      }
+    }
+    if (!savedRoom) {
+      return res.status(409).json({ error: "This class changed while it was being opened. Please try again.", code: "ROOM_CHANGED" });
+    }
 
     // Initialize active session in MongoDB
     const sessionsCol = getSessionsCollection();
@@ -420,7 +502,7 @@ roomsRouter.post("/", requireAuth, async (req: Request, res: Response) => {
       );
     }
 
-    return res.json({ room: { ...result.rows[0], sessionId } });
+    return res.json({ room: { ...savedRoom, sessionId } });
   } catch (err: any) {
     console.error("[Rooms Upsert Error]:", err.message);
     return res.status(500).json({ error: "Failed to upsert room", details: err.message });

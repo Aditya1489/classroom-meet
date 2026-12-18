@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { query } from "../db";
 import { issueParticipantToken, ParticipantRole, ParticipantPermissions } from "./participantTokenService";
 import { invalidateOriginCache } from "./originValidationService";
+import { freshSessionMetadataSql } from "../middleware/roomAuth";
 
 export interface SsoConfig {
   id: string;
@@ -539,7 +540,7 @@ export async function createSsoLaunchToken(params: CreateLaunchTokenParams): Pro
       await query(
         `UPDATE live_classes
          SET is_active = TRUE, ended_at = NULL, started_at = NOW(),
-             metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{session_id}', to_jsonb($2::text))
+             metadata = ${freshSessionMetadataSql(2)}
          WHERE id = $1;`,
         [room.id, newSessionId]
       );

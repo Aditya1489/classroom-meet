@@ -159,6 +159,13 @@ v1RoomsRouter.post("/", requirePermission("rooms:write"), roomCreateLimiter, asy
       },
     });
   } catch (err: any) {
+    // Someone made a class with this code between the check above and the insert.
+    if (err?.code === "23505") {
+      return res.status(409).json({
+        error: "A room with this room code already exists. Room codes must be globally unique.",
+        code: "ROOM_CODE_ALREADY_EXISTS",
+      });
+    }
     console.error("[V1 Rooms Create Error]:", err.message);
     return res.status(500).json({ error: "Failed to create room", details: err.message });
   }
