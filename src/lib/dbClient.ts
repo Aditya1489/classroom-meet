@@ -246,7 +246,7 @@ export const dbClient = {
     try {
       const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/chat`, {
         method: "POST",
-        headers: getAuthHeaders(),
+        headers: getAuthHeaders(undefined, roomCode),
         body: JSON.stringify({
           text,
           clientMessageId,
@@ -269,7 +269,7 @@ export const dbClient = {
   ): Promise<{ messages: any[]; isChatLocked?: boolean; pinnedMessage?: any | null; sessionId?: string; unavailable?: boolean }> {
     try {
       const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/chat`, {
-        headers: getAuthHeaders(),
+        headers: getAuthHeaders(undefined, roomCode),
       });
       if (!res.ok) {
         // Leave lock / pin state undefined so callers keep what they already have (e.g. from the room
@@ -293,7 +293,7 @@ export const dbClient = {
     try {
       const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/chat/lock`, {
         method: "POST",
-        headers: getAuthHeaders(),
+        headers: getAuthHeaders(undefined, roomCode),
         body: JSON.stringify({ locked }),
       });
       return res.ok;
@@ -307,7 +307,7 @@ export const dbClient = {
     try {
       const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/chat/pin`, {
         method: "POST",
-        headers: getAuthHeaders(),
+        headers: getAuthHeaders(undefined, roomCode),
         body: JSON.stringify({ text }),
       });
       if (!res.ok) return null;
@@ -323,7 +323,7 @@ export const dbClient = {
     try {
       const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/end`, {
         method: "POST",
-        headers: getAuthHeaders(),
+        headers: getAuthHeaders(undefined, roomCode),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -402,7 +402,7 @@ export const dbClient = {
   async getPolls(roomCode: string): Promise<any[]> {
     try {
       const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/polls`, {
-        headers: getAuthHeaders(),
+        headers: getAuthHeaders(undefined, roomCode),
       });
       if (!res.ok) return [];
       const data = await res.json();
@@ -417,7 +417,7 @@ export const dbClient = {
     try {
       const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/polls`, {
         method: "POST",
-        headers: getAuthHeaders(),
+        headers: getAuthHeaders(undefined, roomCode),
         body: JSON.stringify(pollData),
       });
       if (!res.ok) return null;
