@@ -4,6 +4,7 @@
  */
 
 import { fitsKeepalive } from "../components/meet/pollResults";
+import { fetchForClass } from "./classFetch";
 
 export const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api";
 
@@ -104,7 +105,7 @@ export const dbClient = {
    */
   async getRoom(roomCode: string): Promise<DbLiveClass | null> {
     try {
-      const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}`, {
+      const res = await fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}`, {
         headers: getAuthHeaders(undefined, roomCode),
       });
       if (!res.ok) {
@@ -125,7 +126,7 @@ export const dbClient = {
 
   async reactivateRoom(roomCode: string): Promise<DbLiveClass | null> {
     try {
-      const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/reactivate`, {
+      const res = await fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/reactivate`, {
         method: "POST",
         headers: getAuthHeaders(undefined, roomCode),
       });
@@ -140,7 +141,7 @@ export const dbClient = {
 
   async upsertRoom(room: Partial<DbLiveClass> & { room_code: string }): Promise<DbLiveClass | null> {
     try {
-      const res = await fetch(`${API_BASE}/rooms`, {
+      const res = await fetchForClass(room.room_code, `${API_BASE}/rooms`, {
         method: "POST",
         headers: getAuthHeaders(undefined, room.room_code),
         body: JSON.stringify({
@@ -171,7 +172,7 @@ export const dbClient = {
    */
   async recordParticipantJoin(participant: DbParticipant, customToken?: string): Promise<{ participant?: DbParticipant; isHost?: boolean; sessionId?: string; tutorId?: string; error?: string; code?: string } | null> {
     try {
-      const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(participant.room_code)}/participants`, {
+      const res = await fetchForClass(participant.room_code, `${API_BASE}/rooms/${encodeURIComponent(participant.room_code)}/participants`, {
         method: "POST",
         headers: getAuthHeaders(customToken, participant.room_code),
         body: JSON.stringify({
@@ -194,7 +195,7 @@ export const dbClient = {
   // Returns null when the list could not be loaded, so callers never mistake an outage for an empty room.
   async getParticipants(roomCode: string): Promise<DbParticipant[] | null> {
     try {
-      const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/participants`, {
+      const res = await fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/participants`, {
         headers: getAuthHeaders(undefined, roomCode),
       });
       if (!res.ok) return null;
@@ -209,7 +210,7 @@ export const dbClient = {
   /** Saves where a class recording lives (host only). */
   async saveRecording(roomCode: string, rec: { url: string; source: "drive" | "link"; title?: string }): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/recordings`, {
+      const res = await fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/recordings`, {
         method: "POST",
         headers: { ...getAuthHeaders(undefined, roomCode), "Content-Type": "application/json" },
         body: JSON.stringify(rec),
@@ -222,7 +223,7 @@ export const dbClient = {
 
   async recordParticipantLeave(roomCode: string, userId?: string, displayName?: string): Promise<void> {
     try {
-      await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/leave`, {
+      await fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/leave`, {
         method: "POST",
         headers: getAuthHeaders(undefined, roomCode),
         body: JSON.stringify({
@@ -244,7 +245,7 @@ export const dbClient = {
     clientMessageId?: string
   ): Promise<{ success: boolean; message?: any; error?: string }> {
     try {
-      const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/chat`, {
+      const res = await fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/chat`, {
         method: "POST",
         headers: getAuthHeaders(undefined, roomCode),
         body: JSON.stringify({
@@ -268,7 +269,7 @@ export const dbClient = {
     roomCode: string
   ): Promise<{ messages: any[]; isChatLocked?: boolean; pinnedMessage?: any | null; sessionId?: string; unavailable?: boolean }> {
     try {
-      const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/chat`, {
+      const res = await fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/chat`, {
         headers: getAuthHeaders(undefined, roomCode),
       });
       if (!res.ok) {
@@ -291,7 +292,7 @@ export const dbClient = {
 
   async setChatLock(roomCode: string, locked: boolean): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/chat/lock`, {
+      const res = await fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/chat/lock`, {
         method: "POST",
         headers: getAuthHeaders(undefined, roomCode),
         body: JSON.stringify({ locked }),
@@ -305,7 +306,7 @@ export const dbClient = {
 
   async setPinnedMessage(roomCode: string, text: string | null): Promise<any> {
     try {
-      const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/chat/pin`, {
+      const res = await fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/chat/pin`, {
         method: "POST",
         headers: getAuthHeaders(undefined, roomCode),
         body: JSON.stringify({ text }),
@@ -321,7 +322,7 @@ export const dbClient = {
 
   async endMeeting(roomCode: string): Promise<{ success: boolean; deletedCount?: number; error?: string }> {
     try {
-      const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/end`, {
+      const res = await fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/end`, {
         method: "POST",
         headers: getAuthHeaders(undefined, roomCode),
       });
@@ -341,7 +342,7 @@ export const dbClient = {
    */
   async saveWhiteboardSnapshot(roomCode: string, snapshot: any): Promise<void> {
     try {
-      await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/whiteboard`, {
+      await fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/whiteboard`, {
         method: "POST",
         headers: getAuthHeaders(undefined, roomCode),
         body: JSON.stringify({ snapshot }),
@@ -353,7 +354,7 @@ export const dbClient = {
 
   async setWhiteboardState(roomCode: string, isOpen: boolean): Promise<void> {
     try {
-      await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/whiteboard/state`, {
+      await fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/whiteboard/state`, {
         method: "POST",
         headers: getAuthHeaders(undefined, roomCode),
         body: JSON.stringify({ isOpen }),
@@ -365,7 +366,8 @@ export const dbClient = {
 
   async getWhiteboardState(roomCode: string): Promise<{ snapshot: any | null; isOpen: boolean }> {
     try {
-      const res = await fetch(
+      const res = await fetchForClass(
+        roomCode,
         `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/whiteboard`,
         { headers: getAuthHeaders(undefined, roomCode) }
       );
@@ -383,7 +385,8 @@ export const dbClient = {
 
   async getWhiteboardSnapshot(roomCode: string): Promise<any | null> {
     try {
-      const res = await fetch(
+      const res = await fetchForClass(
+        roomCode,
         `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/whiteboard`,
         { headers: getAuthHeaders(undefined, roomCode) }
       );
@@ -401,7 +404,7 @@ export const dbClient = {
    */
   async getPolls(roomCode: string): Promise<any[]> {
     try {
-      const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/polls`, {
+      const res = await fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/polls`, {
         headers: getAuthHeaders(undefined, roomCode),
       });
       if (!res.ok) return [];
@@ -415,7 +418,7 @@ export const dbClient = {
 
   async createPoll(roomCode: string, pollData: any): Promise<any | null> {
     try {
-      const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/polls`, {
+      const res = await fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/polls`, {
         method: "POST",
         headers: getAuthHeaders(undefined, roomCode),
         body: JSON.stringify(pollData),
@@ -455,7 +458,7 @@ export const dbClient = {
     try {
       const payload = JSON.stringify(body);
       const send = (keepalive: boolean) =>
-        fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/poll-results/${encodeURIComponent(pollId)}`, {
+        fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/poll-results/${encodeURIComponent(pollId)}`, {
           method: "PUT",
           headers: getAuthHeaders(undefined, roomCode),
           body: payload,
@@ -486,7 +489,7 @@ export const dbClient = {
   ): Promise<{ ok: boolean; status: number; json: any }> {
     try {
       const query = options.currentSession ? "?session=current" : "";
-      const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/poll-results${query}`, {
+      const res = await fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/poll-results${query}`, {
         headers: getAuthHeaders(undefined, roomCode),
         cache: "no-store",
       });
@@ -509,7 +512,7 @@ export const dbClient = {
     details?: { display_name?: string; email?: string; avatar_url?: string; role?: string }
   ): Promise<{ status: "pending" | "admitted" | "host" | "waiting_for_host" | "denied"; knock?: DbRoomKnock; error?: string; code?: string; cooldownRemaining?: number }> {
     try {
-      const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(roomCode)}/knock`, {
+      const res = await fetchForClass(roomCode, `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/knock`, {
         method: "POST",
         headers: getAuthHeaders(undefined, roomCode),
         body: JSON.stringify(details || {}),
@@ -541,7 +544,8 @@ export const dbClient = {
     knockId: string
   ): Promise<{ status: "pending" | "admitted" | "denied" | "cancelled"; knock?: DbRoomKnock } | null> {
     try {
-      const res = await fetch(
+      const res = await fetchForClass(
+        roomCode,
         `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/knock/${encodeURIComponent(knockId)}`,
         { headers: getAuthHeaders(undefined, roomCode) }
       );
@@ -556,7 +560,8 @@ export const dbClient = {
 
   async cancelKnock(roomCode: string, knockId: string): Promise<boolean> {
     try {
-      const res = await fetch(
+      const res = await fetchForClass(
+        roomCode,
         `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/knock/${encodeURIComponent(knockId)}/cancel`,
         {
           method: "POST",
@@ -572,7 +577,8 @@ export const dbClient = {
 
   async getHostKnocks(roomCode: string): Promise<DbRoomKnock[]> {
     try {
-      const res = await fetch(
+      const res = await fetchForClass(
+        roomCode,
         `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/knocks`,
         { headers: getAuthHeaders(undefined, roomCode) }
       );
@@ -587,7 +593,8 @@ export const dbClient = {
 
   async respondKnock(roomCode: string, knockId: string, action: "admit" | "deny"): Promise<boolean> {
     try {
-      const res = await fetch(
+      const res = await fetchForClass(
+        roomCode,
         `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/knock/${encodeURIComponent(knockId)}/respond`,
         {
           method: "POST",
@@ -604,7 +611,8 @@ export const dbClient = {
 
   async respondAllKnocks(roomCode: string, action: "admit" | "deny"): Promise<{ success: boolean; updatedCount: number }> {
     try {
-      const res = await fetch(
+      const res = await fetchForClass(
+        roomCode,
         `${API_BASE}/rooms/${encodeURIComponent(roomCode)}/knocks/respond-all`,
         {
           method: "POST",

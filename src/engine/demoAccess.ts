@@ -26,6 +26,27 @@ export function isConfirmedDemoClass(code: unknown, confirmedByLobby: unknown): 
   return confirmedByLobby === true && isDemoRoomCode(code);
 }
 
+// The demo class opened last in this tab ("" once a class that is not a demo is opened). A demo has no
+// record on the backend, which refuses every call about one, so the app sends the backend nothing about
+// it. The mark is kept after the class is left, so the calls made while leaving are not sent either.
+let openDemoClass = "";
+
+const normalCode = (code: unknown): string => (typeof code === "string" ? code.trim().toLowerCase() : "");
+
+/**
+ * The class page calls this for every class it opens. Only a class the lobby confirmed as a running demo
+ * is remembered; opening any other class forgets it.
+ */
+export function noteOpenClass(code: unknown, confirmedByLobby: unknown): void {
+  openDemoClass = isConfirmedDemoClass(code, confirmedByLobby) ? normalCode(code) : "";
+}
+
+/** True only for the confirmed demo class open in this tab. */
+export function isOpenDemoClass(code: unknown): boolean {
+  const c = normalCode(code);
+  return c !== "" && c === openDemoClass;
+}
+
 export function demoHostTokenKey(code: string): string {
   return `demo_token_${code}`;
 }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
 import { scrollToBottomWithin } from "@/utils/scrollWithin";
 import {
   MathsyMediasoupEngine,
@@ -25,7 +25,7 @@ import { FloatingMeetOverlay } from "./FloatingMeetOverlay";
 import { NetBars } from "./NetBars";
 import { useWakeLock } from "@/pwa/pwa";
 import type { NetQuality } from "@/engine/mediasoupClient";
-import { isConfirmedDemoClass, readDemoHostToken } from "@/engine/demoAccess";
+import { isConfirmedDemoClass, noteOpenClass, readDemoHostToken } from "@/engine/demoAccess";
 import { generateTabletCode } from "../../utils/tabletCode";
 import { prepareClassNotesForHandOff } from "../../utils/whiteboardPdf";
 import { useAuth } from "../../auth/authContext";
@@ -301,6 +301,11 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
   // who decides the role): only when the lobby confirmed it with the media server. The room code alone
   // does not decide this, because a normal class can be given a code that starts with "demo-".
   const isDemoClass = isConfirmedDemoClass(meetingCode, initialOptions.isDemo);
+  // A demo class has no record on the backend: tell the backend client which class is open, so nothing
+  // about a demo is sent there. A layout effect runs before every useEffect of this page and its children.
+  useLayoutEffect(() => {
+    noteOpenClass(meetingCode, isDemoClass);
+  }, [meetingCode, isDemoClass]);
   const [demoRemainingSec, setDemoRemainingSec] = useState<number | null>(meetingCode.startsWith("demo-") ? 1800 : null);
   const [isDemoEnded, setIsDemoEnded] = useState<boolean>(false);
 
@@ -1752,10 +1757,12 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
       try {
         engine.leaveRoom();
         // sendBeacon can't set an Authorization header, so the session token travels in the body;
-        // the server takes identity only from this verified token.
-        const payload = JSON.stringify({ token: authToken });
-        const blob = new Blob([payload], { type: "application/json" });
-        navigator.sendBeacon(`/api/rooms/${encodeURIComponent(meetingCode)}/leave`, blob);
+        // the server takes identity only from this verified token. A demo class has no backend record.
+        if (!isDemoClass) {
+          const payload = JSON.stringify({ token: authToken });
+          const blob = new Blob([payload], { type: "application/json" });
+          navigator.sendBeacon(`/api/rooms/${encodeURIComponent(meetingCode)}/leave`, blob);
+        }
       } catch (e) {
         // ignore
       }
@@ -2267,7 +2274,38 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
 
     setChatMessages((prev) => [...prev, optimisticMsg]);
 
+    // Delivers the message live through the media server only (nothing is saved).
+    const sendToClassOnly = (cId: string, content: string) => {
+      const timestamp = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      engineRef.current?.broadcastChatMessage({
+        id: cId,
+        clientMessageId: cId,
+        senderId: myUserId,
+        senderName: myName,
+        text: content,
+        timestamp,
+        isHost,
+      });
+
+      setChatMessages((prev) =>
+        prev.map((m) =>
+          m.id === cId || m.clientMessageId === cId
+            ? {
+                ...m,
+                status: "sent",
+                timestamp,
+              }
+            : m
+        )
+      );
+    };
+
     const performSend = async (cId: string, content: string) => {
+      // A demo class has no backend record to save chat in: it goes straight to the people in the class.
+      if (isDemoClass) {
+        sendToClassOnly(cId, content);
+        return;
+      }
       try {
         const res = await dbClient.saveChatMessage(meetingCode, content, cId);
         if (res && (res.success || res.message)) {
@@ -2307,29 +2345,8 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
         }
       } catch (err: any) {
         console.warn("[MeetingRoom] Backend chat persistence unavailable, falling back to direct WebRTC peer broadcast:", err);
-        const fallbackTimestamp = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
         // Fallback: Always deliver via WebRTC live signaling so in-call communication never breaks
-        engineRef.current?.broadcastChatMessage({
-          id: cId,
-          clientMessageId: cId,
-          senderId: myUserId,
-          senderName: myName,
-          text: content,
-          timestamp: fallbackTimestamp,
-          isHost,
-        });
-
-        setChatMessages((prev) =>
-          prev.map((m) =>
-            m.id === cId || m.clientMessageId === cId
-              ? {
-                  ...m,
-                  status: "sent",
-                  timestamp: fallbackTimestamp,
-                }
-              : m
-          )
-        );
+        sendToClassOnly(cId, content);
       }
     };
 
