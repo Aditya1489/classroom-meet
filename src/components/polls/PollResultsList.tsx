@@ -56,7 +56,7 @@ const PollResultCard: React.FC<{ poll: SavedPollResult; showDate: boolean }> = (
               >
                 <div
                   aria-hidden="true"
-                  className={`absolute inset-y-0 left-0 ${isAnswer ? "bg-emerald-500/20" : "bg-[#1a73e8]/20"}`}
+                  className={`absolute inset-y-0 left-0 ${isAnswer ? "bg-emerald-500/20" : "bg-[#f59e0b]/20"}`}
                   style={{ width: `${percent}%` }}
                 />
                 <div className="relative flex items-center justify-between gap-2">
@@ -89,7 +89,7 @@ const PollResultCard: React.FC<{ poll: SavedPollResult; showDate: boolean }> = (
             onClick={() => setShowVoters((open) => !open)}
             aria-expanded={showVoters}
             aria-controls={votersId}
-            className="flex items-center gap-1 text-[11px] font-semibold text-[#8ab4f8] hover:text-white rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#8ab4f8] py-1"
+            className="flex items-center gap-1 text-[11px] font-semibold text-[#f59e0b] hover:text-white rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f59e0b] py-1"
           >
             <Users className="w-3.5 h-3.5" aria-hidden="true" />
             Who chose what ({poll.voters.length})

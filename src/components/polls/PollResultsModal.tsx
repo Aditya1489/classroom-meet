@@ -71,7 +71,7 @@ export const PollResultsModal: React.FC<PollResultsModalProps> = ({ roomCode, ti
             type="button"
             onClick={onClose}
             aria-label="Close poll results"
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#8ab4f8]"
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f59e0b]"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -89,7 +89,7 @@ export const PollResultsModal: React.FC<PollResultsModalProps> = ({ roomCode, ti
             <button
               type="button"
               onClick={() => void load()}
-              className="px-3 py-1.5 rounded-lg bg-white/10 text-xs font-semibold text-white hover:bg-white/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#8ab4f8]"
+              className="px-3 py-1.5 rounded-lg bg-white/10 text-xs font-semibold text-white hover:bg-white/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f59e0b]"
             >
               Try again
             </button>

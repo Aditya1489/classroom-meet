@@ -3994,7 +3994,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                               onClick={handleToggleScreenShare}
                               className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center transition shadow-md cursor-pointer ${
                                 isScreenSharing
-                                  ? "bg-[#1a73e8] text-white border border-[#1a73e8]/30 shadow-lg"
+                                  ? "bg-[#f59e0b] text-[#0e0d0b] border border-[#f59e0b]/30 shadow-lg"
                                   : "bg-zinc-800 text-white hover:bg-zinc-700 border border-white/10"
                               }`}
                               title={isScreenSharing ? "Stop sharing" : "Share screen"}
@@ -4600,7 +4600,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
                 onClick={handleToggleScreenShare}
                 className={`w-11 h-11 rounded-full flex items-center justify-center transition shadow-md cursor-pointer ${
                   isScreenSharing
-                    ? "bg-[#1a73e8] text-white border border-[#1a73e8]/30 shadow-lg shadow-[#1a73e8]/25"
+                    ? "bg-[#f59e0b] text-[#0e0d0b] border border-[#f59e0b]/30 shadow-lg shadow-[#f59e0b]/25"
                     : "bg-zinc-800 text-white hover:bg-zinc-700 border border-white/10"
                 }`}
                 title={isScreenSharing ? "Stop sharing screen" : "Share screen"}
@@ -4686,7 +4686,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
               }}
               className={`h-11 px-4 rounded-full font-bold text-xs border transition relative gap-2 cursor-pointer ${
                 isSideDrawerOpen
-                  ? "bg-[#1a73e8] text-white border-[#1a73e8]/30"
+                  ? "bg-[#f59e0b] text-[#0e0d0b] border-[#f59e0b]/30"
                   : "bg-zinc-800 text-zinc-200 border-white/10 hover:bg-zinc-700"
               }`}
             >
@@ -4782,7 +4782,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
               onClick={handleToggleScreenShare}
               className={`w-10 h-10 min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center transition shadow-md cursor-pointer ${
                 isScreenSharing
-                  ? "bg-[#1a73e8] text-white border border-[#1a73e8]/30 shadow-lg shadow-[#1a73e8]/25"
+                  ? "bg-[#f59e0b] text-[#0e0d0b] border border-[#f59e0b]/30 shadow-lg shadow-[#f59e0b]/25"
                   : "bg-zinc-800 text-white hover:bg-zinc-700 border border-white/10"
               }`}
               title={isScreenSharing ? "Stop sharing" : "Share screen"}
@@ -4800,7 +4800,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
             }}
             className={`w-10 h-10 min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center border transition relative cursor-pointer ${
               isSideDrawerOpen
-                ? "bg-[#1a73e8] text-white border-[#1a73e8]/30"
+                ? "bg-[#f59e0b] text-[#0e0d0b] border-[#f59e0b]/30"
                 : "bg-zinc-800 text-zinc-200 border-white/10 hover:bg-zinc-700"
             }`}
             title="Class Chat & Polls"

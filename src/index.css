@@ -179,4 +179,19 @@ body {
   transition: all 0.25s ease-in-out;
 }
 
+/* Someone who turned on "reduce motion" on their device: nothing loops, blinks or slides. Every animation
+   plays once and at once (the element shows how it looks at rest) and every change happens at once.
+   Loading spinners keep turning, so waiting is still visible. Kept last so it wins over the rules above. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 
+  .animate-spin {
+    animation-duration: 1s !important;
+    animation-iteration-count: infinite !important;
+  }
+}

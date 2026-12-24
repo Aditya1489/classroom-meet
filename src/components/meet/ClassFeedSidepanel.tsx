@@ -509,7 +509,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
                     <div
                       className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-xs break-words shadow-md leading-relaxed ${
                         isMe
-                          ? "bg-[#1a73e8] text-white rounded-tr-none"
+                          ? "bg-[#f59e0b] text-[#0e0d0b] rounded-tr-none"
                           : msg.isHost
                           ? "bg-yellow-500/10 text-white border border-yellow-500/20 rounded-tl-none font-medium"
                           : "bg-zinc-800 text-zinc-100 rounded-tl-none"
@@ -538,12 +538,12 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
                   value={inputText}
                   onChange={(e) => setInputText(e.target.value)}
                   placeholder="Send a message to everyone..."
-                  className="flex-1 bg-zinc-900 border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#1a73e8]"
+                  className="flex-1 bg-zinc-900 border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#f59e0b]"
                 />
                 <Button
                   type="submit"
                   disabled={!inputText.trim()}
-                  className="h-9 px-3 rounded-xl bg-[#1a73e8] hover:bg-[#1557b0] text-white shrink-0"
+                  className="h-9 px-3 rounded-xl bg-[#f59e0b] hover:bg-[#d97706] text-[#0e0d0b] shrink-0"
                 >
                   <Send className="w-4 h-4" />
                 </Button>
@@ -560,7 +560,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
           {isHost && !showCreatePoll && (
             <Button
               onClick={() => setShowCreatePoll(true)}
-              className="w-full bg-[#1a73e8] hover:bg-[#1557b0] text-white font-bold text-xs gap-1.5 rounded-xl py-2.5"
+              className="w-full bg-[#f59e0b] hover:bg-[#d97706] text-[#0e0d0b] font-bold text-xs gap-1.5 rounded-xl py-2.5"
             >
               <Plus className="w-4 h-4" />
               Create Live Poll
@@ -591,7 +591,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
                   value={newQuestion}
                   onChange={(e) => setNewQuestion(e.target.value)}
                   placeholder="Type your question..."
-                  className="w-full bg-zinc-950 border border-white/10 rounded-lg p-2 text-xs text-white placeholder-zinc-600 focus:outline-none focus:border-[#1a73e8]"
+                  className="w-full bg-zinc-950 border border-white/10 rounded-lg p-2 text-xs text-white placeholder-zinc-600 focus:outline-none focus:border-[#f59e0b]"
                 />
               </div>
 
@@ -605,7 +605,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
                     onClick={() => setNewPollType("mcq")}
                     className={`py-1.5 px-2 rounded-lg text-xs font-bold border transition ${
                       newPollType === "mcq"
-                        ? "bg-[#1a73e8]/20 border-[#1a73e8] text-[#8ab4f8]"
+                        ? "bg-[#f59e0b]/20 border-[#f59e0b] text-[#f59e0b]"
                         : "bg-zinc-950 border-white/10 text-zinc-400"
                     }`}
                   >
@@ -616,7 +616,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
                     onClick={() => setNewPollType("multi_correct")}
                     className={`py-1.5 px-2 rounded-lg text-xs font-bold border transition ${
                       newPollType === "multi_correct"
-                        ? "bg-[#1a73e8]/20 border-[#1a73e8] text-[#8ab4f8]"
+                        ? "bg-[#f59e0b]/20 border-[#f59e0b] text-[#f59e0b]"
                         : "bg-zinc-950 border-white/10 text-zinc-400"
                     }`}
                   >
@@ -639,7 +639,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
                         aria-pressed={newTimer === limit}
                         className={`py-1.5 px-2.5 rounded-lg text-xs font-bold border transition ${
                           newTimer === limit
-                            ? "bg-[#1a73e8]/20 border-[#1a73e8] text-[#8ab4f8]"
+                            ? "bg-[#f59e0b]/20 border-[#f59e0b] text-[#f59e0b]"
                             : "bg-zinc-950 border-white/10 text-zinc-400"
                         }`}
                       >
@@ -678,7 +678,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
                           setNewOptions(updated);
                         }}
                         placeholder={`Option ${i + 1}`}
-                        className="flex-1 bg-zinc-950 border border-white/10 rounded px-2.5 py-1 text-xs text-white focus:outline-none focus:border-[#1a73e8]"
+                        className="flex-1 bg-zinc-950 border border-white/10 rounded px-2.5 py-1 text-xs text-white focus:outline-none focus:border-[#f59e0b]"
                       />
                       {newOptions.length > 2 && (
                         <button
@@ -695,7 +695,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
                     <button
                       type="button"
                       onClick={handleAddOption}
-                      className="text-xs text-[#8ab4f8] hover:underline flex items-center gap-1 mt-1 font-semibold"
+                      className="text-xs text-[#f59e0b] hover:underline flex items-center gap-1 mt-1 font-semibold"
                     >
                       <Plus className="w-3 h-3" /> Add Option
                     </button>
@@ -706,7 +706,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
               <div className="flex gap-2 pt-2">
                 <Button
                   onClick={handleCreatePollSubmit}
-                  className="flex-1 bg-[#1a73e8] hover:bg-[#1557b0] text-white font-bold text-xs rounded-xl"
+                  className="flex-1 bg-[#f59e0b] hover:bg-[#d97706] text-[#0e0d0b] font-bold text-xs rounded-xl"
                 >
                   Launch Poll
                 </Button>
@@ -725,7 +725,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
           {activePoll ? (
             <div className="bg-zinc-900 border border-white/10 rounded-2xl p-4 space-y-3 shadow-lg">
               <div className="flex items-center justify-between">
-                <span className="bg-[#1a73e8]/20 text-[#8ab4f8] border border-[#1a73e8]/30 px-2 py-0.5 rounded text-[10px] font-bold uppercase">
+                <span className="bg-[#f59e0b]/20 text-[#f59e0b] border border-[#f59e0b]/30 px-2 py-0.5 rounded text-[10px] font-bold uppercase">
                   {activePoll.isActive ? "Live Poll" : "Poll Concluded"}
                 </span>
                 <div className="flex items-center gap-2">
@@ -762,14 +762,14 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
                       }}
                       className={`relative overflow-hidden rounded-xl border p-2.5 transition cursor-pointer ${
                         selectedVoteIndex === idx
-                          ? "border-[#1a73e8] bg-[#1a73e8]/10"
+                          ? "border-[#f59e0b] bg-[#f59e0b]/10"
                           : "border-white/10 bg-zinc-950/60 hover:border-white/20"
                       }`}
                     >
                       {/* Vote Progress Bar */}
                       {showResults && (
                         <div
-                          className="absolute inset-y-0 left-0 bg-[#1a73e8]/20 transition-all duration-500"
+                          className="absolute inset-y-0 left-0 bg-[#f59e0b]/20 transition-all duration-500"
                           style={{ width: `${percent}%` }}
                         />
                       )}
@@ -899,7 +899,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
           {/* Header Action Bar */}
           <div className="flex items-center justify-between pb-2 border-b border-white/5">
             <span className="text-xs font-bold text-zinc-300 flex items-center gap-1.5">
-              <Users className="w-3.5 h-3.5 text-[#8ab4f8]" />
+              <Users className="w-3.5 h-3.5 text-[#f59e0b]" />
               Class Members ({participants.length})
             </span>
 
@@ -931,7 +931,7 @@ export const ClassFeedSidepanel: React.FC<ClassFeedSidepanelProps> = ({
           {/* Quick Invite Link */}
           <button
             onClick={copyInviteLink}
-            className="w-full flex items-center justify-center gap-2 bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold py-2 rounded-xl transition text-[#8ab4f8] cursor-pointer"
+            className="w-full flex items-center justify-center gap-2 bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold py-2 rounded-xl transition text-[#f59e0b] cursor-pointer"
           >
             {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
             <span className={copiedLink ? "text-emerald-400" : ""}>{copiedLink ? "Link Copied!" : "Copy Meeting Link"}</span>

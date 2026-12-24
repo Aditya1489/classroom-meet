@@ -212,7 +212,7 @@ describe("Class poll: what the page takes from the server", () => {
     const view = panel.slice(panel.indexOf("{/* Voting Options */}"), panel.indexOf("{/* Submit Vote Button"));
     assert.ok(view.length > 0, "the live poll's options are where they were");
     assert.match(panel, /const showResults = isHost \|\| !activePoll\?\.isActive \|\| hasVoted;/);
-    assert.match(view, /\{showResults && \(\s*<div\s+className="absolute inset-y-0 left-0 bg-\[#1a73e8\]\/20/, "the bar only then");
+    assert.match(view, /\{showResults && \(\s*<div\s+className="absolute inset-y-0 left-0 bg-\[#f59e0b\]\/20/, "the bar only then");
     assert.match(view, /\{showResults && \(\s*<span className="font-bold text-zinc-300 text-\[11px\]">\s*\{percent\}%/, "the percentage only then");
     assert.equal((view.match(/(?<!\$)\{percent\}%/g) || []).length, 1, "no other place shows the percentage");
     assert.equal((view.match(/width: `\$\{percent\}%`/g) || []).length, 1, "no other bar");
